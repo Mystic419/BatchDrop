@@ -125,6 +125,17 @@ class KeyTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertNotIn("synthetic",message)
 
+    def test_unavailable_store_connection_diagnostic(self):
+        error=OSError("private")
+        error.winerror=5
+        with patch.object(self.store,"CredRead",side_effect=error):
+            app,p=self.panel()
+            self.assertIn("Windows error 5",p.status["text"])
+            self.assertNotIn("private",p.status["text"])
+            p.test.invoke()
+            self.assertIn("one-time key",app.message["text"])
+            self.read.assert_not_called()
+
     def test_unavailable_or_invalid_key(self):
         with self.assertRaises(keys.KeyUnavailable):
             keys.credential("read")

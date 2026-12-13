@@ -121,11 +121,14 @@ class KeyPanel:
             self.active=active
         try:
             self.saved=credential("exists")
-        except KeyUnavailable:
+        except KeyUnavailable as exc:
             self.saved=None
+            self.storage_error="Windows Credential Manager unavailable"
+            if exc.code is not None:
+                self.storage_error+=f" (Windows error {exc.code})"
         self.reset_confirmation()
         if self.saved is None:
-            self.status.configure(text="Windows Credential Manager unavailable",fg=GOLD)
+            self.status.configure(text=self.storage_error,fg=GOLD)
         else:
             self.status.configure(text="Saved in Windows Credential Manager" if self.saved else "No key saved",
                                   fg=MINT if self.saved else MUTED)
@@ -175,6 +178,9 @@ class KeyPanel:
             return
         self.reset_confirmation()
         key=self.key.get().strip()
+        if not key and self.saved is None:
+            self.flash("Saved key unavailable. Enter a one-time key to test.")
+            return
         if not key and self.saved:
             try:
                 key=credential("read")

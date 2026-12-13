@@ -39,7 +39,9 @@ def python_packages(runtime):
             shutil.copyfile(file.locate(),target)
             verify(target,base64.urlsafe_b64decode(file.hash.value+"==").hex())
     windows=metadata.distribution("pywin32")
-    for file in ("win32cred.pyd","_win32sysloader.pyd","win32job.pyd","win32api.pyd","lib/pywintypes.py"):
+    # CredRead converts LastWritten from FILETIME, which lazily imports win32timezone.
+    for file in ("win32cred.pyd","_win32sysloader.pyd","win32job.pyd","win32api.pyd",
+                 "lib/pywintypes.py","lib/win32timezone.py"):
         shutil.copyfile(windows.locate_file("win32/"+file),runtime/Path(file).name)
 
 

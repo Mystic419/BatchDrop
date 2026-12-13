@@ -17,17 +17,30 @@ def smoke():
     from unittest.mock import patch
     from PIL import Image
     import batchdrop as b
-    import desktop, win32cred, win32gui
+    import desktop, win32cred, win32gui, pywintypes
     assert b.PORTABLE and not b.CAPTION_TEST
     assert all(Path(p).resolve().is_relative_to(Path.cwd()) for p in sys.path)
     db=b.journal(":memory:")
-    with patch("api_settings.credential",return_value=False),patch("startup.registration",return_value=False):
+    # Exercise the same native timestamp conversion used by CredRead without opening the vault.
+    def local_record(*args):
+        stamp=pywintypes.DosDateTimeToTime(0x5821,0)
+        assert stamp.year==2024 and stamp.tzinfo is not None
+        return dict(LastWritten=stamp,CredentialBlob="synthetic".encode("utf-16-le"))
+    with patch.object(win32cred,"CredRead",side_effect=local_record),patch("startup.registration",return_value=False):
         root=tk.Tk()
         root.withdraw()
         app=desktop.Desktop(root,db)
         root.geometry("990x690+5000+5000")
         root.deiconify()
         app.go("Settings")
+        assert app.api_keys.saved and not app.api_keys.key.get()
+        with patch.object(b,"read",return_value={"limits":[dict(id="posts.daily",used=0,limit=5,
+                remaining=5,window="rolling",windowSeconds=86400)]}) as read:
+            app.api_keys.test.invoke()
+            root.after(550,root.quit)
+            root.mainloop()
+            read.assert_called_once_with(b.LIMITS,"synthetic")
+            assert "Connected" in app.message["text"]
         app.go("Dashboard")
         app.about()
         root.update()
@@ -87,7 +100,7 @@ def smoke():
 
 
 def test_zip():
-    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-Preview.zip"
+    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-Preview-2.zip"
     with tempfile.TemporaryDirectory(prefix="BatchDrop check ") as tmp:
         with zipfile.ZipFile(archive) as z:
             assert z.testzip() is None
