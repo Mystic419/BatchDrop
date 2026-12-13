@@ -28,7 +28,9 @@ Minimize the desktop or choose **Hide to tray** to keep an authorized session ru
 
 Right-click for discovery progress, publishing status, the next scheduled time and the last known allowance. **Pause all publishing** lets the current post finish. **Clear pause and review** returns to Publishing, where you must select and confirm a new session. No tray action starts uploads.
 
-While hidden, BatchDrop requests Windows notifications when discovery has results or warnings, a post needs attention or a publishing session ends. Windows notification settings control delivery. Empty scans stay quiet. **X** and **Quit BatchDrop** exit the desktop after the usual checks for active publishing and unsaved edits. Independently scheduled discovery runs separately. Keep Windows awake for publishing.
+**X** exits by default. Turn on **Settings → Minimize to tray when I click X** to keep BatchDrop running instead. This setting saves immediately and persists across restarts. If the tray is unavailable, the enabled option minimizes to the taskbar. **Quit BatchDrop** always requests exit after the usual checks for active publishing and unsaved edits.
+
+While hidden, BatchDrop requests Windows notifications when discovery has results or warnings, a post needs attention or a publishing session ends. Windows notification settings control delivery. Empty scans stay quiet. Independently scheduled discovery runs separately. Keep Windows awake for publishing.
 
 ## Optional local captions
 

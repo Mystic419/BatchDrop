@@ -65,7 +65,7 @@ class Desktop:
         root.configure(bg=BG)
         root.minsize(990,690)
         root.geometry(f"{min(root.winfo_screenwidth()-28,1400)}x{min(root.winfo_screenheight()-84,900)}")
-        root.protocol("WM_DELETE_WINDOW",self.close)
+        root.protocol("WM_DELETE_WINDOW",self.window_close)
         self.page=self.editor=self.queue=self.timer=self.flash_timer=None
         self.version=None
         self.tray=None
@@ -111,7 +111,36 @@ class Desktop:
                 root.bind("<Destroy>",self.cleanup_tray,add="+")
             else:
                 self.flash("Tray unavailable. Minimize to the taskbar.")
+        self.update_close_hint()
         self.poll()
+
+    def window_close(self):
+        if not self.close_to_tray.get():
+            self.close()
+        elif self.tray:
+            self.hide()
+        else:
+            self.root.iconify()
+
+    def update_close_hint(self):
+        hint="X exits BatchDrop."
+        if self.close_to_tray.get():
+            hint=("Use Quit BatchDrop in the tray menu to exit." if self.tray
+                  else "Tray unavailable. X minimizes to the taskbar.")
+        self.close_hint.configure(text=hint)
+
+    def save_close_behavior(self):
+        enabled=self.close_to_tray.get()
+        try:
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO desktop_preferences(name,value) VALUES('close_to_tray',?)",
+                                (int(enabled),))
+        except sqlite3.Error:
+            self.close_to_tray.set(not enabled)
+            self.flash("Could not save the close setting. Previous setting kept.")
+            return
+        self.update_close_hint()
+        self.flash("Close setting saved",MINT)
 
     def cleanup_tray(self,event=None):
         if self.tray and (event is None or event.widget==self.root):
@@ -139,6 +168,7 @@ class Desktop:
     def tray_action(self,action):
         if action=="unavailable":
             self.cleanup_tray()
+            self.update_close_hint()
             self.hide_button.pack_forget()
             self.restore()
             self.flash("Tray unavailable. Minimize to the taskbar.")
@@ -404,9 +434,20 @@ class Desktop:
         button(controls,"Save defaults",self.save_fields,True).pack(side="left")
         button(controls,"Revert",self.reset_fields).pack(side="left",padx=8)
         button(controls,"Discovery settings",lambda:self.go("Discovery")).pack(side="right")
-        note=("Caption test only. Run Test offline caption.cmd after setup. Publishing is disabled."
-              if batchdrop.CAPTION_TEST else "Publishing requires a separate start. Choose the saved key or enter a one-time key for each session.")
-        label(f,note,10,MUTED).pack(fill="x")
+        self.db.execute("CREATE TABLE IF NOT EXISTS desktop_preferences(name TEXT PRIMARY KEY,value INTEGER NOT NULL)")
+        row=self.db.execute("SELECT value FROM desktop_preferences WHERE name='close_to_tray'").fetchone()
+        self.close_to_tray=tk.BooleanVar(master=f,value=bool(row and row[0]==1))
+        behavior=tk.Frame(f,bg=CARD)
+        behavior.pack(fill="x")
+        self.close_toggle=tk.Checkbutton(behavior,text="Minimize to tray when I click X",
+            variable=self.close_to_tray,command=self.save_close_behavior,font=("Segoe UI",10,"bold"),
+            fg=INK,bg=CARD,selectcolor=WELL,activebackground=CARD,activeforeground=MINT,
+            highlightthickness=0,pady=0)
+        self.close_toggle.pack(side="left",padx=8)
+        self.close_hint=label(behavior,"",10,MUTED)
+        self.close_hint.pack(side="left",padx=8)
+        if batchdrop.CAPTION_TEST:
+            label(f,"Caption test only. Run Test offline caption.cmd after setup. Publishing is disabled.",10,MUTED).pack(fill="x")
 
     def reset_fields(self):
         for k,v in s.defaults(self.db).items():

@@ -70,6 +70,42 @@ class DesktopTests(unittest.TestCase):
                 asyncio.run(try_connection())
             app.close()
 
+    def test_close_preference_restart_and_explicit_quit(self):
+        app=self.launch()
+        self.assertFalse(app.close_to_tray.get())
+        app.go("Settings")
+        self.tk.update()
+        self.assertTrue(app.close_toggle.winfo_ismapped())
+        app.close_toggle.invoke()
+        self.assertTrue(app.close_to_tray.get())
+        app.close()
+        self.tk=tk.Tk()
+        self.tk.withdraw()
+        app=self.launch()
+        self.assertTrue(app.close_to_tray.get())
+        app.tray=Mock()
+        app.go("Settings")
+        self.tk.tk.call(self.tk.protocol("WM_DELETE_WINDOW"))
+        self.assertTrue(app.hidden)
+        self.assertEqual(self.tk.state(),"withdrawn")
+        icon=app.tray
+        app.tray_action("quit")
+        icon.close.assert_called_once()
+
+    def test_close_fallback_and_toggle_off(self):
+        app=self.launch()
+        app.close_toggle.invoke()
+        with patch.object(self.tk,"iconify") as minimize:
+            app.window_close()
+            minimize.assert_called_once()
+        self.assertFalse(app.hidden)
+        app.close_toggle.invoke()
+        self.assertFalse(app.close_to_tray.get())
+        with patch.object(app,"close") as exit_app:
+            app.window_close()
+            exit_app.assert_called_once()
+        app.close()
+
     def test_tray_pause_resume_preserves_approval(self):
         one=self.setup_review(1)
         s.approve(self.db,one,s.snapshot(self.db,one),1,dict(title="Sample",description="Green square."),s.settings(self.db,one))
