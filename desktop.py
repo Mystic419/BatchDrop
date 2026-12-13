@@ -16,6 +16,7 @@ import queue_ui
 import review_ui
 import scheduler as s
 import tray
+import startup
 from review_ui import BG, CARD, GOLD, MINT, MUTED, WELL, INK, LINE, button, entry, label
 
 PAGES=("Dashboard","Discovery","Review","Publishing","Settings")
@@ -56,8 +57,10 @@ def theme(root):
 
 
 class Desktop:
-    def __init__(self,root,db,*,with_tray=False):
+    def __init__(self,root,db,*,with_tray=False,start_in_tray=False):
         self.root,self.db=root,db
+        if start_in_tray:
+            root.withdraw()
         s.schema(db)
         discovery.schema(db)
         theme(root)
@@ -113,6 +116,28 @@ class Desktop:
                 self.flash("Tray unavailable. Minimize to the taskbar.")
         self.update_close_hint()
         self.poll()
+        if start_in_tray:
+            self.hide()
+            if not self.hidden:
+                root.deiconify()
+
+    def startup_setting(self,save=False):
+        requested=self.start_at_login.get() if save else None
+        try:
+            enabled=startup.registration(requested)
+        except startup.StartupError as exc:
+            if save:
+                self.start_at_login.set(not requested)
+            self.start_toggle.configure(state="disabled")
+            self.flash(str(exc))
+            return
+        self.start_toggle.configure(state="normal")
+        self.start_at_login.set(enabled)
+        if save:
+            if enabled!=requested:
+                self.flash("Windows did not keep the startup setting.")
+            else:
+                self.flash("Start in tray at sign-in" if enabled else "Windows startup turned off",MINT)
 
     def window_close(self):
         if not self.close_to_tray.get():
@@ -289,6 +314,7 @@ class Desktop:
             self.api_keys.clear()
         if page=="Settings" and self.page!="Settings" and not batchdrop.CAPTION_TEST:
             self.api_keys.refresh(bool(self.queue and self.queue.session))
+            self.startup_setting()
         if page=="Settings" and self.page!="Settings":
             self.models.refresh()
         if switching:
@@ -448,6 +474,13 @@ class Desktop:
         self.close_hint.pack(side="left",padx=8)
         if batchdrop.CAPTION_TEST:
             label(f,"Caption test only. Run Test offline caption.cmd after setup. Publishing is disabled.",10,MUTED).pack(fill="x")
+        else:
+            self.start_at_login=tk.BooleanVar(master=f,value=False)
+            self.start_toggle=tk.Checkbutton(behavior,text="Start in tray with Windows",
+                variable=self.start_at_login,command=lambda:self.startup_setting(save=True),
+                font=("Segoe UI",10,"bold"),fg=INK,bg=CARD,selectcolor=WELL,
+                activebackground=CARD,activeforeground=MINT,highlightthickness=0,pady=0)
+            self.start_toggle.pack(side="right",padx=8)
 
     def reset_fields(self):
         for k,v in s.defaults(self.db).items():
@@ -559,7 +592,7 @@ class Desktop:
         self.root.destroy()
 
 
-def main():
+def main(*,start_in_tray=False):
     root=tk.Tk()
     db=None
     try:
@@ -569,7 +602,7 @@ def main():
         def handle_error(*_):
             messagebox.showerror("BatchDrop","Could not complete the action. Check local storage and review status.",parent=root)
         root.report_callback_exception=handle_error
-        Desktop(root,db,with_tray=True)
+        Desktop(root,db,with_tray=True,start_in_tray=start_in_tray and not batchdrop.CAPTION_TEST)
         root.mainloop()
     except Exception:
         messagebox.showerror("BatchDrop","Startup failed. Check the local journal and Python installation.",parent=root)

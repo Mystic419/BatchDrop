@@ -34,6 +34,7 @@ class DesktopTests(unittest.TestCase):
         credentials=patch("api_settings.win32cred",None)
         credentials.start()
         self.addCleanup(credentials.stop)
+        self.startup=self.enterContext(patch("startup.registration",return_value=False))
 
     def cleanup_window(self):
         try:
@@ -63,11 +64,55 @@ class DesktopTests(unittest.TestCase):
             app=self.launch()
             app.go("Settings")
             self.assertFalse(app.api_keys.frame.winfo_manager())
+            self.assertFalse(hasattr(app,"start_toggle"))
+            self.startup.assert_not_called()
             self.assertEqual(str(app.tabs["Publishing"]["state"]),"disabled")
             app.go("Publishing")
             self.assertEqual(app.page,"Settings")
             with self.assertRaises(b.Stop):
                 asyncio.run(try_connection())
+            app.close()
+
+    def test_startup_control_and_failed_write(self):
+        app=self.launch()
+        app.go("Settings")
+        self.tk.update()
+        self.assertEqual(app.start_toggle.winfo_width(),app.start_toggle.winfo_reqwidth())
+        self.assertFalse(app.start_at_login.get())
+        self.startup.return_value=True
+        app.start_toggle.invoke()
+        self.startup.assert_called_with(True)
+        self.assertTrue(app.start_at_login.get())
+        self.assertFalse(app.close_to_tray.get())
+        self.startup.side_effect=desktop.startup.StartupError("Access denied")
+        app.start_toggle.invoke()
+        self.startup.assert_called_with(False)
+        self.assertTrue(app.start_at_login.get())
+        self.assertEqual(app.message["text"],"Access denied")
+        app.close()
+
+    def test_sign_in_launch_only_hides_with_tray(self):
+        self.setup_review(1)
+        with patch("tray.attach") as attach, patch("queue_ui.Session") as session, patch("api_settings.credential") as credential:
+            app=desktop.Desktop(self.tk,self.db,with_tray=True,start_in_tray=True)
+            self.tk.update()
+            self.assertTrue(app.hidden)
+            self.assertEqual(self.tk.state(),"withdrawn")
+            self.assertEqual(app.page,"Dashboard")
+            self.assertIsNone(app.queue)
+            session.assert_not_called()
+            credential.assert_not_called()
+            self.startup.assert_not_called()
+            app.close()
+            attach.return_value.close.assert_called_once()
+
+    def test_sign_in_fallback(self):
+        with patch("tray.attach",return_value=None):
+            app=desktop.Desktop(self.tk,self.db,with_tray=True,start_in_tray=True)
+            self.tk.geometry("990x690+5000+5000")
+            self.tk.update()
+            self.assertFalse(app.hidden)
+            self.assertTrue(self.tk.winfo_ismapped())
             app.close()
 
     def test_close_preference_restart_and_explicit_quit(self):

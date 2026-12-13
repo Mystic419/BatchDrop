@@ -10,7 +10,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent
 APP = """api_settings batchdrop captions desktop discovery discovery_monitor model_setup
-offline_caption preparation queue_ui review_ui runtime_setup scheduler tray vision""".split()
+offline_caption preparation queue_ui review_ui runtime_setup scheduler startup tray vision""".split()
 EXTRA = """BatchDrop.pyw discovery_task.ps1 caption_instructions.txt description_instructions.txt
 title_instructions.txt""".split()
 NOTES = """BatchDrop | Windows x64 caption test

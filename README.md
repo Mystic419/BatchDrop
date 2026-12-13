@@ -24,6 +24,10 @@ Opening the app does not scan folders, publish pending approvals or change Windo
 
 ## Windows system tray
 
+**Settings → Start in tray with Windows** is off by default. Switch it on to launch BatchDrop at sign-in for your Windows account. This setting saves immediately, independently of the X button. If the tray is unavailable, BatchDrop opens visibly. Signing in never starts a publishing session or a scan. Scheduled discovery remains a separate Windows task.
+
+Turn the option off before moving or removing BatchDrop or its Python installation. The app only manages its own matching BatchDrop entry under the current user's Windows Run key. If another installation owns the entry, it is left unchanged. The portable caption test omits this option.
+
 Minimize the desktop or choose **Hide to tray** to keep an authorized session running. Click the BatchDrop icon to restore the same page. Windows may put the icon under the hidden icons arrow. If the tray is unavailable, use normal taskbar minimization.
 
 Right-click for discovery progress, publishing status, the next scheduled time and the last known allowance. **Pause all publishing** lets the current post finish. **Clear pause and review** returns to Publishing, where you must select and confirm a new session. No tray action starts uploads.
