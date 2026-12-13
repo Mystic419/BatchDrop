@@ -668,7 +668,7 @@ def main():
     if a.action == "verify":
         for state, raw in database().execute("SELECT state,receipt FROM jobs WHERE receipt IS NOT NULL"):
             receipt = json.loads(raw)
-            if receipt["id"] == a.post and state in ("processing", "draft"):
+            if receipt["id"] == a.post and state in ("processing", "published", "check gallery", "draft"):
                 print("Matched in version feed." if gallery(receipt) else "Unconfirmed. Check gallery manually.")
                 return
         raise Stop("No matching draft or direct publication receipt.")

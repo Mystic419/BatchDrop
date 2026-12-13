@@ -92,6 +92,13 @@ def smoke():
         finally:
             http.shutdown()
         assert result["state"]=="processing" and result["imageIds"]==[91,92]
+        import gallery_checks
+        monitor=gallery_checks.Monitor(db)
+        rows=monitor.due(db,4000000000)
+        seen=gallery_checks.probe(rows,lambda route:dict(items=[
+            dict(id=i,postId=result["id"]) for i in result["imageIds"]]))
+        monitor.record(db,rows,seen,0,4000000000)
+        assert db.execute("SELECT state FROM jobs").fetchone()==("published",)
         assert received==[p.read_bytes() for p in images]
         assert len(posts)==1 and posts[0]["publish"] and posts[0]["modelVersionId"]==42
         assert [entry["url"] for entry in posts[0]["images"]]==tokens
@@ -100,7 +107,7 @@ def smoke():
 
 
 def test_zip():
-    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-Preview-3.zip"
+    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-Preview-4.zip"
     with tempfile.TemporaryDirectory(prefix="BatchDrop check ") as tmp:
         with zipfile.ZipFile(archive) as z:
             assert z.testzip() is None

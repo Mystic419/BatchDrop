@@ -13,6 +13,7 @@ from PIL import Image, ImageTk
 import captions
 import preparation
 import scheduler as s
+import gallery_checks as gcards
 
 BG = "#10151d"
 CARD = "#19222f"
@@ -93,13 +94,15 @@ class Window:
         style.map("Treeview",background=[("selected","#255856")],foreground=[("selected","white")])
         style.configure("Treeview.Heading",background=LINE,foreground=INK,font=("Segoe UI",9,"bold"))
         self.tree=ttk.Treeview(side,columns=("batch","size","state"),show="headings",selectmode="browse")
-        for k,t,w in (("batch","#",45),("size","Imgs",42),("state","Status",94)):
+        for k,t,w in (("batch","#",45),("size","Imgs",42),("state","Status",110)):
             self.tree.heading(k,text=t)
             self.tree.column(k,width=w,stretch=False,anchor="center")
         scroll=ttk.Scrollbar(side,command=self.tree.yview)
         scroll.pack(side="right",fill="y")
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.pack(fill="both",expand=True)
+        self.tree.tag_configure("published",foreground=MINT)
+        self.tree.tag_configure("check gallery",foreground=GOLD)
         self.tree.bind("<<TreeviewSelect>>",self.choose)
         right=tk.Frame(body,bg=CARD,width=350)
         right.pack(side="right",fill="y")
@@ -280,6 +283,19 @@ class Window:
         if self.discard():
             self.reload(self.current)
 
+    def sync_gallery(self):
+        # Update only locked rows. Never reload over a caption being edited.
+        for i,row in s.states(self.db,self.number).items():
+            if row[0] not in gcards.ACK or i not in self.states or row==self.states[i]:
+                continue
+            self.states[i]=row
+            self.tree.set(str(i),"state",row[0])
+            self.tree.item(str(i),tags=(row[0],))
+            if self.current==i:
+                self.guidance=gcards.HELP[row[0]]
+                self.guidance_color=MINT if row[0]=="published" else GOLD
+                self.alert.configure(text=self.guidance,fg=self.guidance_color)
+
     def reload(self, select=None):
         self.data=preparation.load(self.db,self.number)
         self.cfg=s.settings(self.db,self.number)
@@ -292,7 +308,7 @@ class Window:
         for i,(g,target,flags) in self.entries.items():
             state=self.states[i][0] if i in self.states else (
                 "Check" if flags or g.get("caption",{}).get("stale") else "Review" if "caption" in g else "No text")
-            self.tree.insert("","end",iid=str(i),values=(i,len(g["members"]),state))
+            self.tree.insert("","end",iid=str(i),tags=(state,),values=(i,len(g["members"]),state))
         total=sum(len(g["members"]) for g in self.data["groups"])
         batches=len(self.entries)
         self.summary.configure(text=f"{total} image{'s' if total!=1 else ''}   /   "
@@ -403,7 +419,7 @@ class Window:
             box.configure(state="disabled" if locked else "normal")
         self.save_button.configure(state="disabled" if locked else "normal")
         self.ideas_button.configure(state="disabled" if locked or self.ideas_busy else "normal")
-        issues=list(flags) if not locked else [self.states[i][0],self.states[i][3]]
+        issues=list(flags) if not locked else [gcards.HELP.get(self.states[i][0],self.states[i][0]),self.states[i][3]]
         if not locked and len(self.gallery_keys)==1 and any(
                 preparation.lora_keys(self.data["rows"][m-1]) or self.data["rows"][m-1]["hints"].get("lora_name")
                 for m in g["members"]):
@@ -444,7 +460,7 @@ class Window:
                 tile.bind("<ButtonRelease-1>",lambda e,m=member:self.drop(e,m))
         self.preview(g["members"][0])
         self.guidance="  •  ".join(filter(None,issues)) or "Check the image, text and destination before approving."
-        self.guidance_color=GOLD if any(issues) else MUTED
+        self.guidance_color=MINT if locked and self.states[i][0]=="published" else GOLD if any(issues) else MUTED
         self.alert.configure(text=self.guidance,fg=self.guidance_color)
         removable=locked and self.states[i][0] in ("approved","deferred","held")
         eligible=not locked and not flags and target and len(self.originals)==len(g["members"])

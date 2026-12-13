@@ -15,13 +15,14 @@ import discovery_monitor
 import queue_ui
 import review_ui
 import scheduler as s
+import gallery_checks as gcards
 import tray
 import startup
 from review_ui import BG, CARD, GOLD, MINT, MUTED, WELL, INK, LINE, button, entry, label
 
 PAGES=("Dashboard","Discovery","Review","Publishing","Settings")
 SUPPORT_URL="https://ko-fi.com/mystic419"
-VERSION="0.1.0-preview.3"
+VERSION="0.1.0-preview.4"
 
 
 def inventory(db):
@@ -65,6 +66,7 @@ class Desktop:
             root.withdraw()
         s.schema(db)
         discovery.schema(db)
+        self.gallery=None if batchdrop.CAPTION_TEST else gcards.Monitor(db)
         theme(root)
         root.title("BatchDrop   /   Intelligent Image Publishing")
         root.configure(bg=BG)
@@ -247,7 +249,7 @@ class Desktop:
             state="Paused" if self.paused else "Publishing" if running else "Stopped"
             if running:
                 rows=[p for p in q.rows.values() if p.job in q.last_session]
-                sent=sum(p.state=="processing" for p in rows)
+                sent=sum(p.state in gcards.ACK for p in rows)
                 lines.append(f"{state} / {sent} of {len(q.last_session)} acknowledged")
                 due=next((max(p.due,p.retry,self.until) for p in rows if p.state in queue_ui.READY),None)
             else:
@@ -594,16 +596,22 @@ class Desktop:
             next_slot=f"First pending   /   Review {n}, batch {b}   /   {s.local_time(max(due,retry))} local"
         when=f"Allowance checked {s.local_time(checked)}" if checked else "No allowance check yet"
         self.release.configure(text=f"{next_slot}      ·      {when}")
+        if self.editor:
+            self.editor.sync_gallery()
+        self.history.tag_configure("published",foreground=MINT)
+        self.history.tag_configure("check gallery",foreground=GOLD)
         self.history.delete(*self.history.get_children())
         for job,stamp,number,batch,title,state,post in self.db.execute("""
             SELECT id,datetime(updated,'localtime'),review,batch,json_extract(plan,'$.title'),state,
                    json_extract(receipt,'$.id') FROM jobs LEFT JOIN releases ON job=id
             ORDER BY updated DESC LIMIT 100"""):
-            self.history.insert("","end",iid=job,values=(stamp,number or "—",batch or "—",title or "",state,post or "—"))
+            self.history.insert("","end",iid=job,tags=(state,),values=(stamp,number or "—",batch or "—",title or "",state,post or "—"))
         self.paused=paused
 
     def poll(self):
         try:
+            if self.gallery:
+                self.gallery.poll(self.db)
             version=(self.db.total_changes,self.db.execute("PRAGMA data_version").fetchone()[0])
             if version!=self.version:
                 self.refresh()

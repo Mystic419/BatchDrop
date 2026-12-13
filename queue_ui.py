@@ -12,6 +12,7 @@ import webbrowser
 import batchdrop
 import api_settings
 import scheduler as s
+import gallery_checks as gcards
 from review_ui import BG, CARD, GOLD, MINT, MUTED, WELL, INK, button, entry, label
 
 READY = ("approved", "deferred")
@@ -148,7 +149,8 @@ class QueueWindow:
             self.tree.column(k,width=width,stretch=k=="Title",anchor="w" if k=="Title" else "center")
         for state in ("held","uncertain","reconcile","deferred"):
             self.tree.tag_configure(state,foreground=GOLD)
-        self.tree.tag_configure("processing",foreground=MINT)
+        self.tree.tag_configure("published",foreground=MINT)
+        self.tree.tag_configure("check gallery",foreground=GOLD)
         scroll=ttk.Scrollbar(table,command=self.tree.yview)
         scroll.pack(side="right",fill="y")
         self.tree.configure(yscrollcommand=scroll.set)
@@ -190,7 +192,7 @@ class QueueWindow:
         rows=posts(self.db,self.number)
         if ended:
             self.session=None
-            done=sum(p.state=="processing" for job,p in rows.items() if job in self.last_session)
+            done=sum(p.state in gcards.ACK for job,p in rows.items() if job in self.last_session)
             if hasattr(self.owner,"session_ended"):
                 self.owner.session_ended(ended.failed,paused,done,len(self.last_session))
             if ended.failed:
@@ -213,7 +215,9 @@ class QueueWindow:
                              state="disabled" if paused and self.session else "normal")
         self.allowance.configure(text=f"Last check {s.local_time(at)}   /   {left} slots" if at else "Allowance not checked")
         ready=[p for p in rows.values() if p.state in READY]
-        sent=sum(p.state=="processing" for p in rows.values())
+        sent=sum(p.state in gcards.ACK for p in rows.values())
+        verified=sum(p.state=="published" for p in rows.values())
+        manual=sum(p.state=="check gallery" for p in rows.values())
         held=sum(p.state in ("held","uncertain","reconcile") for p in rows.values())
         self.summary.configure(text=f"{len(ready)} ready or deferred    /    {sum(p.count for p in ready)} images    /    "
                                f"{sent} acknowledged    /    {held} need attention")
@@ -236,9 +240,17 @@ class QueueWindow:
         elif not rows:
             status="No approvals yet. Approve batches in the review window to add them here."
         else:
-            status="Stopped. Check held or interrupted posts." if held else "No pending releases. Acknowledged posts still need gallery verification."
+            status="No pending releases."
+            if held:
+                status="Stopped. Check held or interrupted posts."
+            elif manual:
+                status=f"Check {manual} in the gallery. Daily checks continue. Do not repost."
+            elif sent>verified:
+                status="Waiting for gallery visibility. BatchDrop will check again automatically."
+            elif verified:
+                status="All posts verified in the gallery."
         if self.last_session and not self.session and not paused:
-            done=sum(rows[j].state=="processing" for j in self.last_session if j in rows)
+            done=sum(rows[j].state in gcards.ACK for j in self.last_session if j in rows)
             status=f"Session ended   /   {done} of {len(self.last_session)} acknowledged   /   "+status
         self.status.configure(text=status,fg=GOLD if paused or held else MINT if self.session else MUTED)
         groups=["All groups",*(f"Group {i}" for i in sorted({p.wave for p in ready}))]
@@ -257,7 +269,7 @@ class QueueWindow:
         self.review.configure(state="normal" if valid and not self.session and not self.paused else "disabled")
         p=picked[0] if len(picked)==1 else None
         self.open_link.configure(state="normal" if p and p.post_id else "disabled")
-        self.detail.configure(text=(f"{p.title}   /   {p.note or p.state}" if p else
+        self.detail.configure(text=(f"{p.title}   /   {gcards.HELP.get(p.state,p.note or p.state)}" if p else
             "Ctrl or Shift selects multiple rows. Keep BatchDrop open and the computer awake during a session."))
 
     def open_post(self):
