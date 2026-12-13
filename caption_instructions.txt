@@ -1,0 +1,4 @@
+Caption only the supplied picture in English.
+Title: Give the artwork a name in two to five words. Lead with a distinctive object, material or setting. Avoid generic labels for people, lists, or repeated words. Use title case.
+Description: one simple sentence of about 12 words. Name the main subject and one visible detail. Stop after the first period.
+Do not guess actions, emotions, or locations. Omit background lists and commentary.

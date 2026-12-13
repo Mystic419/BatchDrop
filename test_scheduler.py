@@ -1,0 +1,658 @@
+import asyncio
+import contextlib
+from datetime import datetime,timezone
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+from PIL import Image,PngImagePlugin
+import batchdrop as b
+import captions
+import preparation as p
+import scheduler as s
+from test_preparation import response
+from test_batchdrop import limits
+
+
+class QueueTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder=Path(tmp.name)
+        self.db=b.journal(self.folder/"test.db")
+        self.addCleanup(self.db.close)
+        s.schema(self.db)
+        self.now=1900000000
+        self.cfg=dict(start=self.now,target=3,interval=15,cycle=2,pause=120,missed="reschedule")
+        self.posts=[]
+        self.transfers=0
+        self.text=dict(title="Example",description="Test image.")
+        self.allowed=set()
+        clock=patch.object(s.time,"time",side_effect=lambda:self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.calls=0
+
+    def setup_images(self,sizes):
+        n=0
+        for group,size in enumerate(sizes):
+            for _ in range(size):
+                meta=PngImagePlugin.PngInfo()
+                meta.add_text("parameters",f"Test {group}\nSteps: 10, Seed: {group}, Model hash: 6521ad07be, Model: Test")
+                file=self.folder/f"image{n:04}.png"
+                Image.new("RGB",(4,4),(n%256,n//256,33)).save(file,pnginfo=meta)
+                import os
+                os.utime(file,(1700000000+group,)*2)
+                n+=1
+        self.data=p.discover(self.folder,b.inspect_image)
+        self.number=p.resolve(self.db,self.data,lambda _:response())
+        s.configure(self.db,self.number,self.cfg)
+
+    def approve(self,i):
+        job=s.approve(self.db,self.number,s.snapshot(self.db,self.number),i,
+                      dict(self.text,title=str(i)),self.cfg)
+        self.allowed.add(job)
+        return job
+
+    def fetch(self,route):
+        if route!=b.LIMITS:
+            return response()
+        self.calls+=1
+        return limits(5)
+
+    async def send(self,name,args):
+        if name=="upload_image":
+            self.transfers+=1
+            return dict(uuid=str(uuid.uuid4()))
+        self.assertEqual(name,"create_post")
+        self.assertIs(args["publish"],True)
+        self.posts.append((self.now,int(args["title"])))
+        return dict(id=len(self.posts),imageIds=list(range(1,len(args["images"])+1)),published=True,
+                    publishedAt="2030-03-17T00:00:00Z")
+
+    def step(self,fetch=None,send=None):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return asyncio.run(s.tick(self.db,self.allowed,b,fetch or self.fetch,send or self.send,lambda:self.now))
+
+    def test_approval_reservation_revoke_and_lock(self):
+        self.setup_images([2,1])
+        self.assertIsNone(self.step())
+        self.approve(1)
+        with self.assertRaises(ValueError):
+            self.approve(1)
+        with self.assertRaises(ValueError):
+            captions.save(self.db,1,s.snapshot(self.db,1)["groups"][0],self.text,"manual")
+        with self.assertRaises(ValueError):
+            p.load(self.db,1,"cover",[2])
+        s.unapprove(self.db,1,1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM assets").fetchone()[0],0)
+        self.assertIsNone(self.step())
+
+    def test_queue_scope_pause_and_changed_source(self):
+        self.setup_images([1,1])
+        self.approve(1)
+        other=self.approve(2)
+        self.allowed.remove(other)
+        with self.db:
+            self.db.execute("UPDATE pacing SET paused=1")
+        self.assertIsNone(self.step())
+        with self.db:
+            self.db.execute("UPDATE pacing SET paused=0")
+        (self.folder/"image0000.png").write_bytes(b"changed")
+        self.step()
+        self.assertEqual(s.states(self.db,1)[1][0],"held")
+        self.assertIsNone(self.step())
+        self.assertEqual(self.posts,[])
+        self.allowed.add(other)
+        self.step()
+        self.assertEqual(self.posts,[(self.now,2)])
+
+    def test_uncertain_does_not_replay(self):
+        self.setup_images([2,1])
+        self.approve(1)
+        self.approve(2)
+        async def lost(name,args):
+            if name=="create_post":
+                raise TimeoutError()
+            return await self.send(name,args)
+        self.assertIsNone(self.step(send=lost))
+        self.reopen()
+        self.assertIsNone(self.step())
+        self.assertEqual(self.transfers,2)
+        self.assertEqual(s.states(self.db,1)[1][0],"uncertain")
+        with self.assertRaises(ValueError):
+            s.unapprove(self.db,1,1)
+
+    def reopen(self):
+        self.db.close()
+        self.db=b.journal(self.folder/"test.db")
+        self.addCleanup(self.db.close)
+        s.schema(self.db)
+
+    def test_stale_and_unresolved(self):
+        self.setup_images([1,1])
+        self.data["targets"].clear()
+        with self.assertRaises(ValueError):
+            s.approve(self.db,1,self.data,1,self.text,self.cfg)
+        with self.db:
+            s.update(self.db,1,self.data)
+        with self.assertRaises(ValueError):
+            self.approve(1)
+
+    def test_429_and_bounded_reads(self):
+        self.setup_images([1])
+        self.approve(1)
+        def limited(route):
+            error=b.Stop("slow down")
+            error.status=429
+            error.retry_after="600"
+            raise error
+        self.assertEqual(self.step(limited),600)
+        self.reopen()
+        self.assertEqual(self.step(),600)
+        for _ in range(4):
+            self.now+=1000
+            self.step(limited)
+        self.assertEqual(s.states(self.db,1)[1][0],"held")
+        self.assertFalse(self.transfers)
+
+    def test_manual_usage_and_hourly_limit(self):
+        self.setup_images([1,1])
+        self.approve(1)
+        self.approve(2)
+        self.step()
+        data=limits(127)
+        hourly=dict(limits(0)["limits"][0],id="posts.hourly",windowSeconds=3600,
+                    nextAt=datetime.fromtimestamp(self.now+450,timezone.utc).isoformat())
+        data["limits"].append(hourly)
+        self.assertEqual(self.step(lambda r:data if r==b.LIMITS else response()),450)
+        self.assertEqual(len(self.posts),1)
+        self.now+=450
+        self.step()
+        self.assertEqual(len(self.posts),2)
+
+    def test_missed_hold(self):
+        self.cfg["missed"]="hold"
+        self.setup_images([1])
+        self.approve(1)
+        self.now+=1000
+        self.step()
+        self.assertEqual(s.states(self.db,1)[1][0],"held")
+        self.assertFalse(self.transfers)
+
+    def test_no_post_on_malformed_quota_or_wrong_version(self):
+        self.setup_images([1])
+        self.approve(1)
+        self.assertGreater(self.step(lambda r: {} if r==b.LIMITS else response()),0)
+        self.assertFalse(self.transfers)
+        self.now+=60
+        self.step(lambda r:dict(response(),id=99))
+        self.assertEqual(s.states(self.db,1)[1][0],"held")
+        self.assertFalse(self.transfers)
+
+    def test_inflight_crash_keeps_reservation(self):
+        self.setup_images([1])
+        job=self.approve(1)
+        with self.db:
+            s.claim(self.db,job,json.loads(s.queue(self.db)[0][-1]))
+        self.reopen()
+        self.assertIsNone(self.step())
+        self.assertEqual(s.states(self.db,1)[1][0],"uploading")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM assets").fetchone()[0],1)
+        self.assertFalse(self.transfers)
+
+    def window_root(self):
+        try:
+            import tkinter as tk
+            import review_ui
+        except ImportError:
+            self.skipTest("Tk unavailable")
+        try:
+            root=tk.Tk()
+        except tk.TclError:
+            self.skipTest("No display")
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        return root
+
+    def test_visual_review_controls(self):
+        root=self.window_root()
+        import review_ui
+        self.setup_images([3,2])
+        with patch.object(review_ui.messagebox,"showerror",side_effect=AssertionError("unexpected dialog")):
+            win=review_ui.Window(root,self.db,1)
+            root.update()
+            self.assertEqual(len(win.photos),3)
+            self.assertEqual(win.approve_button["state"],"disabled")
+            win.preview(2)
+            self.assertEqual(win.active,2)
+            win.title.insert(0,"Sample title")
+            win.detail.insert("1.0","Sample description.")
+            root.update()
+            self.assertEqual(win.approve_button["state"],"normal")
+            win.approve_button.invoke()
+            root.update()
+            self.assertEqual(win.current,2)
+            self.assertEqual(len(win.photos),2)
+            win.display(1)
+            self.assertEqual(win.title["state"],"disabled")
+            win.approve_button.invoke()
+            self.assertEqual(win.states,{})
+            self.assertEqual(win.values()["title"],"Sample title")
+
+    def test_drag_delete_and_timer(self):
+        root=self.window_root()
+        import review_ui
+        self.setup_images([5,1])
+        win=review_ui.Window(root,self.db,1)
+        root.geometry("970x620+5000+5000")
+        root.deiconify()
+        root.update()
+        self.assertGreaterEqual(win.alert.winfo_height(),win.alert.winfo_reqheight())
+        self.assertLessEqual(win.strip.winfo_reqwidth(),win.strip.master.winfo_width())
+        win.title_value.set("Pending")
+        win.detail.insert("1.0","Test description.")
+        tile=win.frames[5].winfo_children()[0]
+        tile.event_generate("<ButtonPress-1>",x=5,y=5)
+        self.assertEqual(win.frames[5]["bg"],review_ui.MINT)
+        self.assertEqual(win.frames[1]["bg"],review_ui.LINE)
+        self.assertEqual(win.entries[1][0]["members"][0],1)
+        x=win.frames[1].winfo_rootx()-tile.winfo_rootx()+10
+        tile.event_generate("<B1-Motion>",x=x,y=15)
+        self.assertEqual(win.frames[1]["bg"],review_ui.GOLD)
+        tile.event_generate("<ButtonRelease-1>",x=x,y=15)
+        root.update()
+        self.assertEqual(s.snapshot(self.db,1)["groups"][0]["members"],[5,1,2,3,4])
+        self.assertEqual(win.active,5)
+        win.frames[5].master.winfo_children()[-1].invoke()
+        self.assertEqual(win.active,1)
+        self.assertEqual(win.values()["title"],"Pending")
+        self.assertTrue(win.changed())
+        win.undo_button.invoke()
+        self.assertEqual(win.active,5)
+        self.assertEqual(win.values()["title"],"Pending")
+        win.change(5)
+        win.save_button.invoke()
+        self.assertEqual(win.status["text"],"Text saved")
+        old=win.timer
+        win.approve_button.invoke()
+        self.assertNotIn(old,root.tk.call("after","info"))
+        self.assertEqual(win.status["text"],"Batch 1 approved locally")
+        self.assertIn("1 image",win.heading["text"])
+        root.after(3150,root.quit)
+        root.mainloop()
+        self.assertEqual(win.status["text"],"")
+        win.change(6)
+        self.assertEqual(list(win.entries),[1])
+        self.assertEqual(win.frames[1].master.winfo_children()[-1]["state"],"disabled")
+        win.undo_button.invoke()
+        self.assertEqual(win.active,6)
+        self.assertEqual(len(list(self.folder.glob("*.png"))),6)
+        win.next()
+        self.assertEqual(win.status["text"],"")
+
+    def test_empty_review_undo(self):
+        root=self.window_root()
+        import review_ui
+        self.setup_images([1])
+        win=review_ui.Window(root,self.db,1)
+        win.change(1)
+        root.update()
+        self.assertIsNone(win.current)
+        self.assertEqual(win.approve_button["state"],"disabled")
+        win.undo_button.invoke()
+        self.assertEqual(win.active,1)
+        win.notify()
+
+    def test_thumbnail_lock_and_slots(self):
+        self.setup_images([1,2,1,2])
+        original=s.schedule(self.data["groups"],self.cfg)
+        self.approve(2)
+        data=s.snapshot(self.db,1)
+        with self.assertRaises(ValueError):
+            s.thumbnail(self.db,1,data,2,2)
+        edited=s.thumbnail(self.db,1,data,1,1)
+        with self.assertRaises(ValueError):
+            s.thumbnail(self.db,1,data,4,5)
+        edited=s.thumbnail(self.db,1,edited,4,5)
+        self.assertEqual(s.schedule(edited["groups"],self.cfg),{i:original[i] for i in (2,3,4)})
+        s.unapprove(self.db,1,2)
+        groups=s.snapshot(self.db,1)["groups"]
+        self.assertEqual(s.schedule(groups,self.cfg)[3],(1,1,self.now))
+
+    def test_order_reaches_mock_upload(self):
+        import base64
+        self.setup_images([3])
+        old=[p.read_bytes() for p in sorted(self.folder.glob("*.png"))]
+        data=s.thumbnail(self.db,1,s.snapshot(self.db,1),1,3,1)
+        s.thumbnail(self.db,1,data,1,2)
+        self.approve(1)
+        sent=[]
+        async def record(name,args):
+            if name=="upload_image":
+                sent.append(base64.b64decode(args["data"]))
+            return await self.send(name,args)
+        self.step(send=record)
+        self.assertEqual(sent,[old[2],old[0]])
+        self.assertEqual(old,[p.read_bytes() for p in sorted(self.folder.glob("*.png"))])
+
+    def setup_galleries(self):
+        for i in range(2):
+            meta=PngImagePlugin.PngInfo()
+            meta.add_text("parameters",'prompt\nSteps: 5, Seed: 9, Model hash: 6521ad07be, Model: Test, '
+                          'Lora hashes: "Fabric: abcdef123456, Unknown: 0000000000"')
+            meta.add_text("resources",json.dumps([dict(type="LoRA",modelVersionId=81,modelId=11)]))
+            Image.new("RGB",(8,8),(i,0,0)).save(self.folder/f"{i}.png",pnginfo=meta)
+        self.fabric=dict(response("abcdef1234"),model={"type":"LORA","name":"Fabric"},
+                         id=80,modelId=10,name="Blue")
+        self.fabric["files"][0]["hashes"]["SHA256"]="abcdef123456"+"0"*52
+        self.other=dict(id=81,modelId=11,model={"type":"LORA","name":"Light"},name="Sun")
+        def lookup(route):
+            return {"model-versions/by-hash/6521ad07be":response(),
+                    "model-versions/by-hash/abcdef1234":self.fabric,
+                    "model-versions/by-hash/0000000000":response("0000000000"),
+                    "model-versions/81":self.other}[route]
+        self.data=p.discover(self.folder,b.inspect_image)
+        self.number=p.resolve(self.db,self.data,lookup,pause=lambda _:None)
+        s.configure(self.db,1,self.cfg)
+
+    def test_gallery_selector_and_mock_publication(self):
+        root=self.window_root()
+        import review_ui
+        self.setup_galleries()
+        win=review_ui.Window(root,self.db,1)
+        root.update()
+        self.assertEqual(win.gallery.current(),0)
+        self.assertEqual(win.entries[1][1],(7,42))
+        self.assertEqual(len(win.gallery_keys),3)
+        win.title_value.set("1")
+        win.detail.insert("1.0","My caption.")
+        win.preview(2)
+        for index,expected in [(2,(11,81)),(0,(7,42)),(1,(10,80))]:
+            win.gallery.current(index)
+            win.gallery.event_generate("<<ComboboxSelected>>")
+            root.update()
+            self.assertEqual(win.entries[1][1],expected)
+            self.assertEqual(win.active,2)
+            self.assertEqual(win.values()["description"],"My caption.")
+        self.assertIn("Fabric",win.model["text"])
+        win.approve_button.invoke()
+        self.assertEqual(str(win.gallery["state"]),"disabled")
+        with self.assertRaises(ValueError):
+            p.load(self.db,1,"gallery",[1,None])
+        self.allowed.add(s.queue(self.db)[0][7])
+        versions=[]
+        async def record(name,args):
+            if name=="create_post":
+                versions.append(args["modelVersionId"])
+            return await self.send(name,args)
+        self.step(fetch=lambda r:self.fabric if r=="model-versions/80" else self.fetch(r),send=record)
+        self.assertEqual(versions,[80])
+        self.assertEqual(self.transfers,2)
+        win.notify()
+
+    def test_gallery_shared_identity_and_stale_choice(self):
+        self.setup_galleries()
+        offline=p.discover(self.folder,b.inspect_image)
+        p.resolve(self.db,offline)
+        self.assertEqual(len(p.galleries(offline,offline["groups"][0])),2)
+        selected=p.load(self.db,1,"gallery",[1,"lora:v81"])
+        with self.assertRaises(ValueError):
+            p.load(self.db,1,"gallery",[1,None],shown=self.data)
+        del selected["rows"][0]["hints"]["lora version"]
+        self.assertIsNone(next(p.assess(self.db,selected))[1])
+        with self.assertRaises(ValueError):
+            p.edit(selected,"gallery",[1,"lora:v81"])
+        p.edit(selected,"gallery",[1,None])
+        self.assertEqual(next(p.assess(self.db,selected))[1],(7,42))
+
+    def test_changed_lora_or_checkpoint_blocks_transfers(self):
+        self.setup_galleries()
+        p.load(self.db,1,"gallery",[1,"lora:v81"])
+        self.approve(1)
+        self.step(fetch=lambda r:dict(self.other,id=99))
+        self.assertEqual(s.states(self.db,1)[1][0],"held")
+        s.unapprove(self.db,1,1)
+        self.approve(1)
+        self.step(fetch=lambda r:self.other if r=="model-versions/81" else response("9999999999"))
+        self.assertEqual(s.states(self.db,1)[1][0],"held")
+        self.assertEqual(self.transfers,0)
+
+    def test_single_isolated_session(self):
+        import argparse
+        import review_ui
+        self.setup_images([1,3])
+        first=self.approve(1)
+        parser=argparse.ArgumentParser()
+        captions.add_commands(parser.add_subparsers(dest="action"))
+        files=sorted(self.folder.glob("*.png"))[1:]
+        def approve_one(db,number,*,single):
+            self.assertTrue(single)
+            data=s.snapshot(db,number)
+            self.assertEqual([r["file"] for r in data["rows"]],[f.name for f in files])
+            s.approve(db,number,data,1,self.text,s.settings(db,number))
+        with (patch.object(s.sys.stdin,"isatty",return_value=True),
+              patch.object(b,"read",side_effect=AssertionError("unexpected lookup")),
+              patch.object(captions,"run"),patch.object(review_ui,"open_review") as window,
+              patch.object(b,"prompt_key",return_value=None) as key,
+              patch.object(s,"run_session") as run,patch("builtins.input",return_value="PUBLISH 3 1"),
+              contextlib.redirect_stdout(io.StringIO())):
+            b.single(self.db,files,parser)
+            key.assert_not_called()
+            run.assert_not_called()
+            window.side_effect=approve_one
+            b.single(self.db,files,parser)
+            run.assert_awaited_once()
+            selected=s.snapshot(self.db,3)["groups"][0]["queued"]
+            self.assertEqual(run.await_args.args[2],{selected})
+            self.assertNotIn(first,run.await_args.args[2])
+            self.assertEqual(s.states(self.db,1)[1][0],"approved")
+            self.assertEqual(s.states(self.db,3)[1][0],"approved")
+            with self.assertRaises(ValueError):
+                s.start(self.db,b,only=(2,1))
+            with self.assertRaisesRegex(ValueError,"Cancelled"):
+                s.start(self.db,b,only=(1,1))
+            key.assert_called_once()
+
+    def test_single_never_silently_drops_files(self):
+        self.setup_images([1,1])
+        files=sorted(self.folder.glob("*.png"))
+        with patch.object(s.sys.stdin,"isatty",return_value=True):
+            for selection in (files,files[:1]*2,[files[0],self.folder/"missing.png"]):
+                with self.assertRaises(b.Stop):
+                    b.single(self.db,selection,None)
+        self.assertEqual(s.queue(self.db),[])
+
+    def test_afternoon_preview_and_locked_approvals(self):
+        root=self.window_root()
+        import review_ui
+        self.setup_images([3,1])
+        owner=review_ui.Window(root,self.db,1)
+        owner.schedule_popup()
+        root.update()
+        def controls():
+            popup=root.grab_current()
+            return {w.cget("text"):w for w in popup.winfo_children() if w.winfo_class()=="Button"}
+        buttons=controls()
+        next(w for k,w in buttons.items() if k.startswith("Next 3 PM")).invoke()
+        self.assertEqual(s.settings(self.db,1),self.cfg)
+        buttons["Save schedule"].invoke()
+        self.cfg=s.settings(self.db,1)
+        self.assertEqual((self.cfg["target"],self.cfg["interval"]),(100,15))
+        self.assertTrue(s.local_time(self.cfg["start"]).endswith("15:00"))
+        self.approve(1)
+        owner.reload()
+        owner.schedule_popup()
+        root.update()
+        self.assertEqual(list(controls()),["Close"])
+        controls()["Close"].invoke()
+        owner.notify()
+
+    def test_queue_window_mock_worker(self):
+        root=self.window_root()
+        import review_ui
+        self.setup_images([2,1])
+        self.cfg["start"]=1
+        self.cfg["missed"]="available"
+        s.configure(self.db,1,self.cfg)
+        first=self.approve(1)
+        self.approve(2)
+        owner=review_ui.Window(root,self.db,1)
+        owner.show_queue()
+        win=owner.queue_window
+        win.tree.selection_set(first)
+        root.update()
+        win.confirm()
+        @contextlib.asynccontextmanager
+        async def connection(*args):
+            yield self.send
+        with (patch.object(b,"connection",connection),patch.object(b,"read",side_effect=lambda route,*args:self.fetch(route)),
+              contextlib.redirect_stdout(io.StringIO())):
+            win.secret.insert(0,"synthetic")
+            win.start()
+            if win.session:
+                win.session.join(5)
+            win.refresh()
+        self.assertEqual(self.transfers,2)
+        self.assertEqual(win.rows[first].state,"processing")
+        self.assertEqual(win.rows[first].post_id,1)
+        self.assertEqual(s.states(self.db,1)[2][0],"approved")
+        self.assertTrue(win.close())
+
+    def test_title_ideas_only_change_unsaved_title(self):
+        root=self.window_root()
+        import review_ui
+        self.setup_images([2,1])
+        win=review_ui.Window(root,self.db,1)
+        win.title_value.set("Old title")
+        win.detail.insert("1.0","A blue boat floats.")
+        before=s.snapshot(self.db,1)
+        with (patch.object(captions,"title_ideas",return_value=["Paper Moon"]) as generate,
+              patch.object(review_ui.tk.Menu,"tk_popup",autospec=True) as popup):
+            win.ideas_button.invoke()
+            root.after(450,root.quit)
+            root.mainloop()
+            self.assertEqual(generate.call_args.args[0],"A blue boat floats.")
+            popup.call_args.args[0].invoke(0)
+        self.assertEqual(win.values(),dict(title="Paper Moon",description="A blue boat floats."))
+        self.assertEqual(s.snapshot(self.db,1),before)
+        win.approve()
+        win.display(1)
+        self.assertEqual(win.ideas_button["state"],"disabled")
+        win.notify()
+
+    def test_queue_window_session_scope_and_pause(self):
+        root=self.window_root()
+        import review_ui
+        import threading
+        self.setup_images([3,1,1])
+        first=self.approve(1)
+        second=self.approve(2)
+        owner=review_ui.Window(root,self.db,1)
+        owner.show_queue()
+        win=owner.queue_window
+        root.update()
+        self.assertEqual(win.review["state"],"disabled")
+        win.select.invoke()
+        root.update()
+        self.assertEqual(set(win.tree.selection()),{first,second})
+        win.group.current(1)
+        win.select.invoke()
+        root.update()
+        self.assertEqual(win.tree.selection(),(first,))
+        win.review.invoke()
+        self.assertEqual(len(win.pending),1)
+        self.approve(3)
+        started=threading.Event()
+        release=threading.Event()
+        observed=[]
+        async def runner(db,api,allowed,key):
+            observed.append((allowed,len(s.queue(db))))
+            started.set()
+            release.wait(5)
+            observed.append(db.execute("SELECT paused FROM pacing").fetchone()[0])
+        with patch.object(s,"run_session",runner):
+            win.secret.insert(0,"synthetic")
+            win.publish.invoke()
+            worker=win.session
+            try:
+                self.assertTrue(started.wait(3))
+                self.assertFalse(win.close())
+                self.assertEqual(win.secret.get(),"")
+                win.pause.invoke()
+                self.assertTrue(win.paused)
+            finally:
+                release.set()
+                worker.join(5)
+            self.assertIsNone(worker.key)
+            win.refresh()
+            win.pause.invoke()
+            self.assertFalse(win.paused)
+            self.assertIsNone(win.session)
+        self.assertEqual(observed,[(frozenset({first}),3),1])
+        self.assertTrue(win.close())
+
+    def test_queue_window_stale_selection_and_cancel(self):
+        root=self.window_root()
+        import review_ui
+        self.setup_images([1,1])
+        self.approve(1)
+        owner=review_ui.Window(root,self.db,1)
+        owner.show_queue()
+        win=owner.queue_window
+        win.select_ready()
+        root.update()
+        with patch("queue_ui.Session") as worker:
+            win.confirm()
+            win.secret.insert(0,"synthetic")
+            win.cancel()
+            self.assertEqual(win.secret.get(),"")
+            win.confirm()
+            win.secret.insert(0,"synthetic")
+            s.unapprove(self.db,1,1)
+            win.start()
+            self.assertFalse(win.rows)
+            self.assertFalse(win.pending)
+            worker.assert_not_called()
+        self.assertTrue(win.close())
+
+    def test_423_image_rolling_restart(self):
+        self.cfg.update(target=100,cycle=10)
+        sizes=[3]*23+[2]*177
+        self.setup_images(sizes)
+        slots=s.schedule(self.data["groups"],self.cfg)
+        waves={}
+        for i,(_,wave,_) in slots.items():
+            waves[wave]=waves.get(wave,0)+sizes[i-1]
+        self.assertEqual(list(waves.values()),[99,100,100,100,24])
+        for i in range(1,201):
+            self.approve(i)
+        def rolling(route):
+            if route!=b.LIMITS:
+                return response()
+            live=[t for t,_ in self.posts if self.now-t<86400]
+            self.assertLessEqual(len(live),150)
+            data=limits(150-len(live))
+            if len(live)==150:
+                data["limits"][0]["nextAt"]=datetime.fromtimestamp(live[0]+86400,timezone.utc).isoformat()
+            return data
+        reopened=False
+        for _ in range(350):
+            wait=self.step(rolling)
+            if wait is None:
+                break
+            if wait>3600 and not reopened:
+                self.assertEqual(len(self.posts),150)
+                self.reopen()
+                self.assertEqual(self.step(rolling),wait)
+                reopened=True
+            self.now+=wait
+        self.assertTrue(reopened)
+        self.assertEqual(self.transfers,423)
+        self.assertEqual([i for _,i in self.posts],list(range(1,201)))
+        self.assertGreaterEqual(self.posts[150][0]-self.posts[0][0],86400)
+        for i in range(10,200,10):
+            self.assertGreaterEqual(self.posts[i][0]-self.posts[i-1][0],120)

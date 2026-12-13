@@ -1,0 +1,397 @@
+"""BatchDrop desktop. One journal, one active review and one supervised queue."""
+import os
+from pathlib import Path
+import sqlite3
+import tkinter as tk
+from tkinter import ttk, messagebox
+import webbrowser
+from PIL import Image, ImageDraw, ImageTk
+
+import batchdrop
+import api_settings
+import model_setup
+import discovery
+import discovery_monitor
+import queue_ui
+import review_ui
+import scheduler as s
+from review_ui import BG, CARD, GOLD, MINT, MUTED, WELL, INK, LINE, button, entry, label
+
+PAGES=("Dashboard","Discovery","Review","Publishing","Settings")
+
+
+def inventory(db):
+    return {n:(folder,images,total,missing,locked) for n,folder,images,total,missing,locked in db.execute("""
+        SELECT r.id,json_extract(r.data,'$.root'),
+        coalesce(sum(json_array_length(g.value,'$.members')),0),count(g.value),
+        sum(CASE WHEN g.value IS NOT NULL AND json_extract(g.value,'$.caption') IS NULL THEN 1 ELSE 0 END),
+        count(json_extract(g.value,'$.queued'))
+        FROM reviews r LEFT JOIN json_each(r.data,'$.groups') g
+        GROUP BY r.id ORDER BY r.id DESC""")}
+
+
+def theme(root):
+    mark=Image.new("RGBA",(128,128))
+    draw=ImageDraw.Draw(mark)
+    draw.rounded_rectangle((0,0,127,127),radius=27,fill=BG)
+    for y,color in ((53,"#38796f"),(35,"#4eb49e"),(17,MINT)):
+        draw.polygon([(15,y+23),(64,y),(113,y+23),(64,y+46)],fill=color,outline=BG,width=4)
+    root.mark=ImageTk.PhotoImage(mark,master=root)
+    root.iconphoto(True,root.mark)
+    style=ttk.Style(root)
+    style.theme_use("clam")
+    style.configure("Treeview",background=CARD,foreground=INK,fieldbackground=CARD,
+                    borderwidth=0,font=("Segoe UI",10),rowheight=32)
+    style.map("Treeview",background=[("selected","#255856")],foreground=[("selected","white")])
+    style.configure("Treeview.Heading",background=LINE,foreground=INK,font=("Segoe UI",9,"bold"),padding=6)
+    style.map("Treeview.Heading",background=[("active","#42526a")])
+    style.configure("Horizontal.TProgressbar",background=MINT,troughcolor=LINE,bordercolor=LINE,
+                    lightcolor=MINT,darkcolor=MINT)
+    style.configure("Vertical.TScrollbar",background=LINE,troughcolor=WELL,arrowcolor=INK)
+    style.map("TCombobox",fieldbackground=[("readonly",WELL)],foreground=[("readonly",INK)],
+              selectbackground=[("readonly",WELL)],selectforeground=[("readonly",INK)])
+    style.configure("TCombobox",background=LINE,arrowcolor=INK,padding=4)
+
+
+class Desktop:
+    def __init__(self,root,db):
+        self.root,self.db=root,db
+        s.schema(db)
+        discovery.schema(db)
+        theme(root)
+        root.title("BatchDrop   /   Intelligent Image Publishing")
+        root.configure(bg=BG)
+        root.minsize(990,690)
+        root.geometry(f"{min(root.winfo_screenwidth()-28,1400)}x{min(root.winfo_screenheight()-84,900)}")
+        root.protocol("WM_DELETE_WINDOW",self.close)
+        self.page=self.editor=self.queue=self.timer=self.flash_timer=None
+        self.version=None
+        self.items=inventory(db)
+        self.number=next((n for n,(_,_,total,_,locked) in self.items.items() if total>locked),
+                         next(iter(self.items),None))
+        top=tk.Frame(root,bg=WELL,padx=16,pady=10)
+        top.pack(fill="x")
+        label(top,"BatchDrop",17,MINT,True).pack(side="left",padx=(0,20))
+        self.tabs={}
+        for name in PAGES:
+            tab=button(top,name,lambda page=name:self.go(page))
+            tab.configure(padx=10,pady=7)
+            tab.pack(side="left",padx=2)
+            self.tabs[name]=tab
+        self.picker=ttk.Combobox(top,width=14,state="readonly",font=("Segoe UI",10))
+        self.picker.pack(side="right")
+        self.picker.bind("<<ComboboxSelected>>",self.pick)
+        self.footer=tk.Frame(root,bg=WELL,padx=16,pady=5)
+        self.footer.pack(side="bottom",fill="x")
+        self.indicator=label(self.footer,"",10,MUTED)
+        self.indicator.pack(side="left")
+        self.message=label(self.footer,"",10,GOLD,True)
+        self.message.pack(side="right")
+        self.frames={name:tk.Frame(root,bg=BG) for name in PAGES}
+        self.dashboard()
+        self.preferences()
+        self.sync_picker()
+        self.go("Dashboard")
+        self.poll()
+
+    def sync_picker(self):
+        self.picker.configure(values=[f"Review {n}" for n in self.items],
+                              state="readonly" if self.items else "disabled")
+        self.picker.set(f"Review {self.number}" if self.number else "No reviews")
+
+    def flash(self,text="",color=GOLD):
+        if self.flash_timer:
+            self.root.after_cancel(self.flash_timer)
+        self.message.configure(text=text,fg=color)
+        self.flash_timer=self.root.after(3000,self.flash) if text else None
+
+    def pick(self,_):
+        index=self.picker.current()
+        if index>=0:
+            self.go(self.page,list(self.items)[index])
+
+    def go(self,page,number=None):
+        self.flash()
+        if number and number not in self.items:
+            self.refresh()
+            if number not in self.items:
+                self.flash("Review unavailable. Refresh discovery history.")
+                return
+        target=number or self.number
+        switching=target!=self.number
+        if self.editor and (switching or page!="Review") and not self.editor.discard():
+            self.sync_picker()
+            return
+        if switching and self.queue and self.queue.session:
+            self.sync_picker()
+            if self.reviews.selection()!=(str(self.number),):
+                self.reviews.selection_set(str(self.number))
+            self.flash("Pause or finish publishing before switching reviews.")
+            return
+        if self.queue and (switching or page!="Publishing") and self.queue.pending:
+            self.queue.cancel()
+        if self.page=="Settings" and page!="Settings":
+            self.api_keys.clear()
+        if page=="Settings" and self.page!="Settings":
+            self.api_keys.refresh(bool(self.queue and self.queue.session))
+            self.models.refresh()
+        if switching:
+            self.number=target
+            if self.queue:
+                self.queue.switch(target)
+        self.sync_picker()
+        if page in ("Review","Publishing") and not self.number:
+            page="Discovery"
+            self.flash("Choose a source folder and run discovery to create your first review.")
+        frame=self.frames[page]
+        if page=="Discovery" and not frame.winfo_children():
+            folder=self.items[self.number][0] if self.number else ""
+            discovery.window(self.db,self.root,folder,panel=frame,open_review=lambda i:self.go("Review",i))
+        elif page=="Review":
+            if not self.editor:
+                self.editor=review_ui.Window(frame,self.db,self.number,embedded=True)
+            elif self.editor.number!=self.number:
+                self.editor.notify()
+                self.editor.number=self.number
+                self.editor.undo_data=None
+                self.editor.reload()
+            elif not self.editor.changed():
+                self.editor.reload(self.editor.current)
+        elif page=="Publishing":
+            if not self.queue:
+                self.queue=queue_ui.QueueWindow(self,panel=frame)
+            else:
+                self.queue.refresh()
+        elif page=="Dashboard":
+            self.refresh()
+        if self.page:
+            self.frames[self.page].pack_forget()
+        self.page=page
+        frame.pack(fill="both",expand=True)
+        for name,tab in self.tabs.items():
+            tab.configure(bg="#20413f" if name==page else WELL,fg=MINT if name==page else MUTED)
+
+    def dashboard(self):
+        f=self.frames["Dashboard"]
+        f.configure(padx=22,pady=16)
+        header=tk.Frame(f,bg=BG)
+        header.pack(fill="x")
+        label(header,"Dashboard",19,INK,True).pack(side="left")
+        button(header,"Open review",lambda:self.go("Review"),True).pack(side="right")
+        button(header,"Discovery",lambda:self.go("Discovery")).pack(side="right",padx=8)
+        self.setup_button=button(header,"Set up local captions",lambda:self.go("Settings"))
+        metrics=tk.Frame(f,bg=BG)
+        metrics.pack(fill="x",pady=(15,12))
+        self.cards=[]
+        for i,title in enumerate(("AWAITING REVIEW","APPROVED OR DEFERRED","NEEDS ATTENTION","LAST KNOWN SLOTS")):
+            metrics.columnconfigure(i,weight=1,uniform="cards")
+            box=tk.Frame(metrics,bg=CARD,padx=14,pady=9)
+            box.grid(row=0,column=i,sticky="ew",padx=(0,9 if i<3 else 0))
+            label(box,title,9,MUTED,True).pack(fill="x")
+            value=label(box,"",20,MINT,True)
+            value.pack(fill="x")
+            self.cards.append(value)
+        live=tk.Frame(f,bg=CARD,padx=14,pady=10)
+        live.pack(fill="x")
+        button(live,"Monitor",lambda:discovery_monitor.window(self.db,self.root)).pack(side="right",padx=(10,0))
+        self.scan=label(live,"",11,INK,True,wraplength=780)
+        self.scan.pack(fill="x")
+        self.release=label(live,"",10,MUTED,wraplength=780)
+        self.release.pack(fill="x",pady=(3,0))
+        self.reviews=self.table(f,"Saved reviews",("Review","Folder","Images","Batches","No text","Locked"),
+                                (80,330,85,85,75,75),1,4,self.open_row)
+        self.reviews.bind("<<TreeviewSelect>>",self.choose_row)
+        self.history=self.table(f,"Recent activity",("Local time","Review","Batch","Title","State","Post"),
+                                (156,72,65,260,124,100),3,4,self.open_history)
+
+    def table(self,parent,title,columns,widths,expand,rows,action):
+        line=tk.Frame(parent,bg=BG)
+        line.pack(fill="x",pady=(12,5))
+        label(line,title,12,INK,True).pack(side="left")
+        label(line,"Double-click to open a review" if expand==1 else "Double-click a post to open it on Civitai",
+              9,MUTED).pack(side="right")
+        box=tk.Frame(parent,bg=CARD)
+        box.pack(fill="both",expand=True)
+        tree=ttk.Treeview(box,columns=columns,show="headings",height=rows,selectmode="browse")
+        for i,(key,width) in enumerate(zip(columns,widths)):
+            tree.heading(key,text=key)
+            tree.column(key,width=width,stretch=i==expand,anchor="w" if i==expand else "center")
+        bar=ttk.Scrollbar(box,command=tree.yview)
+        bar.pack(side="right",fill="y")
+        tree.configure(yscrollcommand=bar.set)
+        tree.pack(fill="both",expand=True)
+        tree.bind("<Double-Button-1>",action)
+        return tree
+
+    def choose_row(self,_):
+        selected=self.reviews.selection()
+        if selected and int(selected[0])!=self.number and self.page=="Dashboard":
+            self.go("Dashboard",int(selected[0]))
+
+    def open_row(self,event):
+        row=self.reviews.identify_row(event.y)
+        if row:
+            self.go("Review",int(row))
+
+    def open_history(self,event):
+        row=self.history.identify_row(event.y)
+        if row:
+            post=self.history.set(row,"Post")
+            if post.isascii() and post.isdecimal():
+                webbrowser.open(f"{batchdrop.SITE}/posts/{post}")
+
+    def offer_model(self,needed):
+        if needed:
+            self.setup_button.pack(side="right")
+        else:
+            self.setup_button.pack_forget()
+
+    def preferences(self):
+        f=self.frames["Settings"]
+        f.configure(padx=24,pady=6)
+        self.api_keys=api_settings.KeyPanel(f,self.flash)
+        self.models=model_setup.ModelPanel(f,self.offer_model)
+        label(f,"Release defaults",15,INK,True).pack(fill="x")
+        label(f,"Used when a review first gets a schedule. Existing schedules and approvals stay unchanged.",
+              10,MUTED).pack(fill="x",pady=(2,8))
+        box=tk.Frame(f,bg=CARD,padx=18,pady=6)
+        box.pack(fill="x")
+        self.fields={}
+        for key,title,hint in (
+                ("at","First release","24-hour local time"),
+                ("target","Images per group","Whole batches stay together"),
+                ("interval","Minutes between groups","Earliest time each group can start"),
+                ("cycle","Posts per cycle","One upload at a time"),
+                ("pause","Pause between cycles","Seconds"),
+                ("missed","Missed releases","Reschedule, run when available, or hold")):
+            row=tk.Frame(box,bg=CARD)
+            row.pack(fill="x",pady=2)
+            label(row,title,11,INK,True,width=26).pack(side="left")
+            field=entry(row) if key!="missed" else ttk.Combobox(row,values=("reschedule","available","hold"),state="readonly")
+            field.configure(width=16)
+            field.pack(side="left",ipady=4)
+            label(row,hint,10,MUTED).pack(side="left",padx=15)
+            self.fields[key]=field
+        self.reset_fields()
+        controls=tk.Frame(f,bg=BG)
+        controls.pack(fill="x",pady=5)
+        button(controls,"Save defaults",self.save_fields,True).pack(side="left")
+        button(controls,"Revert",self.reset_fields).pack(side="left",padx=8)
+        button(controls,"Discovery settings",lambda:self.go("Discovery")).pack(side="right")
+        label(f,"Publishing requires a separate start. Choose the saved key or enter a one-time key for each session.",10,MUTED).pack(fill="x")
+
+    def reset_fields(self):
+        for k,v in s.defaults(self.db).items():
+            box=self.fields[k]
+            if k=="missed":
+                box.set(v)
+            else:
+                box.delete(0,"end")
+                box.insert(0,v)
+
+    def save_fields(self):
+        cfg={k:v.get().strip() for k,v in self.fields.items()}
+        for k in ("target","interval","cycle","pause"):
+            if not cfg[k].isascii() or not cfg[k].isdigit() or len(cfg[k])>6:
+                self.flash("Enter whole numbers for group and cycle settings.")
+                return
+            cfg[k]=int(cfg[k])
+        try:
+            s.save_defaults(self.db,cfg)
+            self.flash("Release defaults saved",MINT)
+        except ValueError as exc:
+            self.flash(str(exc))
+
+    def refresh(self):
+        self.items=inventory(self.db)
+        if self.number not in self.items:
+            self.number=next(iter(self.items),None)
+        self.sync_picker()
+        for n,(folder,images,total,missing,locked) in self.items.items():
+            if not self.reviews.exists(n):
+                self.reviews.insert("","end",iid=n)
+            self.reviews.item(n,values=(n,folder,images,total,missing,locked))
+        if self.number and self.reviews.selection()!=(str(self.number),):
+            self.reviews.selection_set(str(self.number))
+            self.reviews.see(str(self.number))
+        _,paused,left,checked=self.db.execute("SELECT until_at,paused,remaining,checked FROM pacing WHERE id=1").fetchone()
+        rows=self.db.execute("SELECT review,batch,due,state,retry FROM releases JOIN jobs ON id=job ORDER BY due,review,position").fetchall()
+        pending=[r for r in rows if r[3] in queue_ui.READY]
+        held=sum(r[3] in ("held","uncertain","reconcile") for r in rows)
+        waiting=sum(total-locked for _,_,total,_,locked in self.items.values())
+        for i,value in enumerate((waiting,len(pending),held,left if checked else "—")):
+            self.cards[i].configure(text=str(value),fg=GOLD if i==2 and held else MINT)
+        recent=discovery_monitor.latest(self.db)
+        cfg=discovery.settings(self.db)
+        schedule=f"Scheduled {cfg['at']} local" if cfg["enabled"] else "Manual"
+        text=recent["counts"] or recent["detail"]
+        self.scan.configure(text=f"Discovery   /   {schedule}   /   {recent['title']}   /   {text}")
+        next_slot="No pending approvals"
+        if pending:
+            n,b,due,_,retry=pending[0]
+            next_slot=f"First pending   /   Review {n}, batch {b}   /   {s.local_time(max(due,retry))} local"
+        when=f"Allowance checked {s.local_time(checked)}" if checked else "No allowance check yet"
+        self.release.configure(text=f"{next_slot}      ·      {when}")
+        self.history.delete(*self.history.get_children())
+        for job,stamp,number,batch,title,state,post in self.db.execute("""
+            SELECT id,datetime(updated,'localtime'),review,batch,json_extract(plan,'$.title'),state,
+                   json_extract(receipt,'$.id') FROM jobs LEFT JOIN releases ON job=id
+            ORDER BY updated DESC LIMIT 100"""):
+            self.history.insert("","end",iid=job,values=(stamp,number or "—",batch or "—",title or "",state,post or "—"))
+        self.paused=paused
+
+    def poll(self):
+        try:
+            version=(self.db.total_changes,self.db.execute("PRAGMA data_version").fetchone()[0])
+            if version!=self.version:
+                self.refresh()
+                self.version=version
+            active=self.queue and self.queue.session
+            status="Publishing paused" if self.paused else (
+                f"Publishing session running   /   Review {self.number}" if active else "Publisher stopped")
+            self.indicator.configure(text=status,fg=GOLD if self.paused else MINT if active else MUTED)
+        except sqlite3.Error:
+            self.indicator.configure(text="Waiting for local storage",fg=GOLD)
+        self.timer=self.root.after(2000,self.poll)
+
+    def close(self):
+        if self.queue and self.queue.session:
+            self.go("Publishing")
+            self.flash("Pause the active session and wait for it to stop before closing.")
+            return
+        if self.editor and not self.editor.discard():
+            return
+        if self.queue:
+            self.queue.cancel()
+            for callback in (self.queue.timer,self.queue.notice_timer):
+                if callback:
+                    self.queue.win.after_cancel(callback)
+        self.api_keys.clear()
+        self.models.close()
+        for callback in (self.timer,self.flash_timer):
+            if callback:
+                self.root.after_cancel(callback)
+        self.root.destroy()
+
+
+def main():
+    root=tk.Tk()
+    db=None
+    try:
+        home=Path(os.environ.get("LOCALAPPDATA",Path.home()))/"BatchDrop"
+        home.mkdir(exist_ok=True)
+        db=batchdrop.journal(home/"pilot.sqlite3")
+        def handle_error(*_):
+            messagebox.showerror("BatchDrop","Could not complete the action. Check local storage and review status.",parent=root)
+        root.report_callback_exception=handle_error
+        Desktop(root,db)
+        root.mainloop()
+    except Exception:
+        messagebox.showerror("BatchDrop","Startup failed. Check the local journal and Python installation.",parent=root)
+    finally:
+        if db is not None:
+            db.close()
+
+
+if __name__=="__main__":
+    main()
