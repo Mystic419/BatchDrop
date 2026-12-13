@@ -235,6 +235,17 @@ class Pilot(unittest.TestCase):
                 sent += 1
         self.assertEqual((sent,len(sizes)-sent), (150,50))
 
+    def test_portable_never_uses_system_node_when_missing(self):
+        server=self.root/"dist"/"index.js"
+        server.parent.mkdir()
+        server.touch()
+        async def connect():
+            async with b.connection(server,"synthetic"):
+                self.fail("Unexpected server launch")
+        with patch.object(b,"PORTABLE",True),patch.object(b,"NODE",self.root/"absent.exe"):
+            with self.assertRaisesRegex(b.Stop,"Bundled Node"):
+                asyncio.run(connect())
+
     def test_real_stdio_with_local_stub(self):
         server = self.root / "dist" / "index.js"
         server.parent.mkdir()

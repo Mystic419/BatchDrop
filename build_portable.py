@@ -1,4 +1,5 @@
-"""Build a private Windows x64 caption test ZIP with a standard CPython 3.14 installation."""
+"""Build the Windows x64 caption test or full private publishing preview."""
+import argparse
 from pathlib import Path
 import hashlib
 from importlib import metadata
@@ -29,7 +30,26 @@ Skip scheduled discovery for this temporary test. Disable any schedule before mo
 """
 
 
-def build():
+FULL_NOTES = """BatchDrop | Windows x64 publishing preview | Mystic419
+
+Extract the complete folder to a writable location and open Launch BatchDrop.cmd.
+No system Python, Node.js, or LM Studio installation is required.
+Use Settings for the optional local caption runtime, model and Civitai key.
+Only download models if you need them. Test offline caption.cmd uses synthetic shapes.
+
+This version can publish real posts. Inspect the destination, order, text and embedded
+metadata before approving. Publishing requires a separate selection and confirmation.
+Close any other copy of BatchDrop first. This app uses the same Windows account journal
+and optional Credential Manager entry as the desktop source version. Data is saved in
+%LOCALAPPDATA%\\BatchDrop. Disable Windows startup and scheduled discovery before moving
+the folder. Never share a used app folder containing personal images or account data.
+
+This is a private testing build. Third-party notices are under app/python,
+app/node and app/civitai-mcp-server. Support is optional at https://ko-fi.com/mystic419.
+"""
+
+
+def build(full=False):
     if sys.platform!="win32" or platform.machine().lower()!="amd64" or sys.version_info[:2]!=(3,14):
         raise RuntimeError("Use Windows x64 CPython 3.14")
     py=Path(sys.base_prefix)
@@ -45,8 +65,12 @@ def build():
         runtime.mkdir(parents=True)
         for name in [f"{n}.py" for n in APP]+EXTRA:
             shutil.copyfile(ROOT/name,pkg/name)
-        (pkg/"CAPTION_TEST").touch()
-        (root/"START HERE.txt").write_text(NOTES,encoding="utf-8")
+        (pkg/("PORTABLE" if full else "CAPTION_TEST")).touch()
+        (root/"START HERE.txt").write_text(FULL_NOTES if full else NOTES,encoding="utf-8")
+        if full:
+            import package_publisher
+            package_publisher.python_packages(runtime)
+            package_publisher.package_server(pkg,Path(tmp))
         for name in ["python.exe","pythonw.exe","python314.dll","python3.dll","vcruntime140.dll","vcruntime140_1.dll","LICENSE.txt"]:
             shutil.copyfile(py/name,runtime/name)
         (runtime/"python314._pth").write_text(".\nDLLs\nLib\n..\n",encoding="ascii")
@@ -71,7 +95,7 @@ def build():
         prefix='@echo off\nsetlocal\ncd /d "%~dp0app" || exit /b 1\nset "TCL_LIBRARY=%CD%\\python\\tcl\\tcl8.6"\nset "TK_LIBRARY=%CD%\\python\\tcl\\tk8.6"\n'
         (root/"Launch BatchDrop.cmd").write_text(prefix+'start "" "%CD%\\python\\pythonw.exe" -B "%CD%\\BatchDrop.pyw"\n',encoding="ascii")
         (root/"Test offline caption.cmd").write_text(prefix+'"python\\python.exe" -B offline_caption.py\npause\n',encoding="ascii")
-        archive=Path(tmp)/"BatchDrop-Windows-x64-Caption-Test.zip"
+        archive=Path(tmp)/("BatchDrop-Windows-x64-Preview.zip" if full else "BatchDrop-Windows-x64-Caption-Test.zip")
         with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=5) as z:
             for p in sorted(root.rglob("*")):
                 if p.is_file():
@@ -83,4 +107,6 @@ def build():
 
 
 if __name__=="__main__":
-    build()
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--full",action="store_true",help="include publishing and Windows credentials")
+    build(parser.parse_args().full)

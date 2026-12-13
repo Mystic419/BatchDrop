@@ -20,6 +20,8 @@ import startup
 from review_ui import BG, CARD, GOLD, MINT, MUTED, WELL, INK, LINE, button, entry, label
 
 PAGES=("Dashboard","Discovery","Review","Publishing","Settings")
+SUPPORT_URL="https://ko-fi.com/mystic419"
+VERSION="0.1.0-preview"
 
 
 def inventory(db):
@@ -353,12 +355,58 @@ class Desktop:
         for name,tab in self.tabs.items():
             tab.configure(bg="#20413f" if name==page else WELL,fg=MINT if name==page else MUTED)
 
+    def about(self):
+        dialog=getattr(self,"about_dialog",None)
+        if dialog is not None and dialog.winfo_exists():
+            dialog.lift()
+            return
+        dialog=self.about_dialog=tk.Toplevel(self.root)
+        dialog.title("About BatchDrop")
+        dialog.transient(self.root)
+        dialog.configure(bg=BG,padx=24,pady=20)
+        dialog.resizable(False,False)
+        dialog.bind("<Escape>",lambda _:dialog.destroy())
+        header=tk.Frame(dialog,bg=BG)
+        header.pack(fill="x")
+        tk.Label(header,image=self.root.mark,bg=BG).pack(side="left",padx=(0,14))
+        text=tk.Frame(header,bg=BG)
+        text.pack(side="left")
+        label(text,"BatchDrop",24,MINT,True).pack(fill="x")
+        label(text,"Intelligent Image Publishing",13,INK,True).pack(fill="x")
+        edition="Caption test" if batchdrop.CAPTION_TEST else "Windows"
+        label(text,f"{edition}   /   {VERSION}   /   Mystic419",10,MUTED).pack(fill="x",pady=(6,0))
+        note=("Publishing is disabled in this test build." if batchdrop.CAPTION_TEST else
+              "Publishing requires your approval and a separate start. Uploaded originals include embedded metadata.")
+        label(dialog,"Captions run on your computer. Discovery may look up model information on Civitai. "+note,
+              10,MUTED,wraplength=440).pack(fill="x",pady=(8,16))
+        box=tk.Frame(dialog,bg=CARD,padx=16,pady=14)
+        box.pack(fill="x")
+        label(box,"Enjoying BatchDrop?",13,INK,True).pack(fill="x")
+        label(box,"BatchDrop is free. If it saves you time, you can help support development on Ko-fi.",
+              10,MUTED,wraplength=400).pack(fill="x",pady=(4,12))
+        def support():
+            try:
+                if webbrowser.open(SUPPORT_URL):
+                    return
+            except (OSError,webbrowser.Error):
+                pass
+            self.flash("Could not open Ko-fi. Visit ko-fi.com/mystic419.")
+        self.support_button=button(box,"Buy me a shot",support,True)
+        self.support_button.pack(side="left")
+        label(box,"ko-fi.com/mystic419",10,MUTED).pack(side="left",padx=12)
+        button(dialog,"Close",dialog.destroy).pack(anchor="e",pady=(14,0))
+        dialog.update_idletasks()
+        x=self.root.winfo_rootx()+(self.root.winfo_width()-dialog.winfo_reqwidth())//2
+        y=self.root.winfo_rooty()+(self.root.winfo_height()-dialog.winfo_reqheight())//2
+        dialog.geometry(f"+{x}+{y}")
+
     def dashboard(self):
         f=self.frames["Dashboard"]
         f.configure(padx=22,pady=16)
         header=tk.Frame(f,bg=BG)
         header.pack(fill="x")
         label(header,"Dashboard",19,INK,True).pack(side="left")
+        button(header,"About",self.about).pack(side="left",padx=14)
         button(header,"Open review",lambda:self.go("Review"),True).pack(side="right")
         button(header,"Discovery",lambda:self.go("Discovery")).pack(side="right",padx=8)
         self.setup_button=button(header,"Set up local captions",lambda:self.go("Settings"))

@@ -26,6 +26,8 @@ from PIL import Image
 
 SITE = "https://civitai.red"
 CAPTION_TEST = Path(__file__).with_name("CAPTION_TEST").is_file()
+PORTABLE = Path(__file__).with_name("PORTABLE").is_file()
+NODE = Path(__file__).resolve().parent / "node" / "node.exe"
 MAX_BYTES = 10 * 1024 * 1024
 LIMITS = "me/limits?ids=posts.daily,posts.hourly"
 
@@ -383,7 +385,9 @@ async def connection(server, key):
     from mcp.client.stdio import stdio_client
     server = server.resolve(strict=True)
     require(server.name == "index.js" and server.parent.name == "dist", "Expected official dist/index.js.")
-    params = StdioServerParameters(command="node", args=[str(server)],
+    if PORTABLE:
+        require(NODE.is_file(), "Bundled Node runtime missing. Extract the complete ZIP again.")
+    params = StdioServerParameters(command=str(NODE) if PORTABLE else "node", args=[str(server)],
         env=dict(MCP_TRANSPORT="stdio", CIVITAI_API_URL=SITE, CIVITAI_WEB_URL=SITE, CIVITAI_API_KEY=key))
     with open(os.devnull, "w") as sink:
         async with stdio_client(params, errlog=sink) as (r, w):

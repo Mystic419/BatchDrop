@@ -73,6 +73,21 @@ class DesktopTests(unittest.TestCase):
                 asyncio.run(try_connection())
             app.close()
 
+    def test_about_opens_support_only_on_click(self):
+        app=self.launch()
+        with patch("desktop.webbrowser.open",return_value=True) as browser:
+            app.about()
+            self.tk.update()
+            first=app.about_dialog
+            app.about()
+            self.assertIs(first,app.about_dialog)
+            self.assertTrue(app.support_button.winfo_ismapped())
+            browser.assert_not_called()
+            app.support_button.invoke()
+            browser.assert_called_once_with("https://ko-fi.com/mystic419")
+            first.destroy()
+        app.close()
+
     def test_startup_control_and_failed_write(self):
         app=self.launch()
         app.go("Settings")

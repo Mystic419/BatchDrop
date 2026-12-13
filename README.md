@@ -4,6 +4,18 @@
 
 Windows desktop review and supervised publishing pilot
 
+## Full portable preview for Windows x64
+
+Extract the entire **BatchDrop-Windows-x64-Preview.zip** into a writable folder. Close any other running copy and double-click **Launch BatchDrop.cmd**. The preview includes its own Python, Node.js and bundled Civitai MCP server. Caption models and llama.cpp remain optional downloads in Settings. The full preview shares the source app's current-user journal, scheduled task name and Windows credential. Disable startup and scheduled discovery before moving the folder. Running two copies against the same journal is discouraged.
+
+**This build can publish real posts.** Check image order, gallery, text and embedded metadata before approval. Publishing requires a separate confirmation. Dashboard → About shows the version and optional [Ko-fi support page](https://ko-fi.com/mystic419). The browser opens only on request.
+
+### Developer build and local verification
+
+Use a clean build environment with standard Windows x64 CPython 3.14.2 including Tk. Install the pins in `requirements.txt` and `portable-requirements.txt`. Use Node.js 24.13.0 Windows x64 and a trusted checkout of [Civitai MCP](https://github.com/civitai/civitai-mcp-server/tree/2f2bd7472e83ee20e37687a9c51039034d44fb61) under `civitai-mcp-server`. Reproduce the hoisted dependencies with pnpm 10.28.1 using `pnpm install --frozen-lockfile --node-linker=hoisted` and run `pnpm build` in that checkout. The build verifies the pinned Node, esbuild 0.28.0 and server bundle checksums. Recheck pinned versions and third-party licenses before public release.
+
+Run `python build_portable.py --full` then `python check_portable.py`. The latter executes the trusted ZIP in a temporary directory with an isolated search path and a loopback HTTP mock. It supplies only synthetic image data. No real account is required. This is a private test package.
+
 ## Portable caption test for Windows x64
 
 Run `python build_portable.py` from a standard Windows x64 CPython 3.14 installation with Tk and the pinned Pillow version. The ZIP in `dist` contains an isolated interpreter and a caption-only desktop build. Extract everything to a writable directory and open **Launch BatchDrop.cmd**. In Settings get the CPU runtime and download the model. Then run **Test offline caption.cmd** to generate one caption from synthetic shapes. No image files or account are required.
@@ -206,7 +218,7 @@ With approval, run `python batchdrop.py limits` for one authenticated read of po
 Run `python batchdrop.py target 897413 3461841 6521ad07be` for the Big Love sample check. Only the version ID goes to the public .red API. The model ID and short hash are compared locally. A match does not prove gallery placement.
 
 - Replacing preview with check performs a public model lookup and one authenticated limits read. Enter the key only at the hidden local prompt. No saved credentials. A failed public lookup blocks writes.
-- Draft and publish are separate real write commands. Each requires --server pointing to a trusted, independently built [official Civitai MCP server](https://github.com/civitai/civitai-mcp-server) dist/index.js and an exact interactive confirmation. Follow the upstream pnpm install and pnpm build steps in a separate checkout. Do not run an untrusted build. The child receives the key via its environment. No server code is bundled or downloaded automatically.
+- Draft and publish are separate real write commands. Each requires --server pointing to a trusted, independently built [official Civitai MCP server](https://github.com/civitai/civitai-mcp-server) dist/index.js and an exact interactive confirmation. Follow the upstream pnpm install and pnpm build steps in a separate checkout. Do not run an untrusted build. The child receives the key via its environment. The source checkout excludes the server. The full portable preview includes its own bundled server.
 - The draft command uploads privately. The publish command creates a new public post immediately. Never run publish on a batch already submitted as a draft. After separate publication approval, use `python batchdrop.py publish-draft POST_ID` on the same PC and Windows account that created the draft. Confirm it is still unpublished first. This uses the saved draft receipt and local official server, checks allowance before and after publication, and checks the public gallery. Never retry an uncertain publication. Afterward, verify can use the original draft receipt to check the public gallery without changing local state or uploading again.
 - Run python batchdrop.py history for local receipts. Run python batchdrop.py verify POST_ID for a public version feed check after processing. Check the website separately.
 - Keep %LOCALAPPDATA%\BatchDrop\pilot.sqlite3 private. It contains paths, descriptions, hashes and remote IDs. Any reserved hash blocks another submission across restarts. If interrupted, check Civitai and history before proceeding. No automatic retries or unlocks.
