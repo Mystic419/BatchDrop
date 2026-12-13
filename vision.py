@@ -110,6 +110,12 @@ def guard_process(process):
     return lambda: kernel.CloseHandle(job)
 
 
+def worker_env(server):
+    env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP") if k in os.environ}
+    env["PATH"] = str(server.parent) + os.pathsep + str(Path(env.get("SYSTEMROOT", "/")) / "System32")
+    return env
+
+
 @contextmanager
 def session(server, model, projector):
     server, model, projector = [p.resolve() for p in (server, model, projector)]
@@ -121,8 +127,7 @@ def session(server, model, projector):
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     token = secrets.token_hex(32)
-    env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP") if k in os.environ}
-    env["PATH"] = str(server.parent) + os.pathsep + str(Path(env.get("SYSTEMROOT", "/")) / "System32")
+    env = worker_env(server)
     env["LLAMA_API_KEY"] = token
     args = [str(server), "--offline", "--host", "127.0.0.1", "--port", str(port), "--no-webui",
             "-m", str(model), "--mmproj", str(projector), "-ngl", "99", "-c", "4096", "-np", "1"]

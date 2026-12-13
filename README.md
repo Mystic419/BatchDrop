@@ -20,7 +20,14 @@ Opening the app does not scan folders, publish pending approvals or change Windo
 
 When either default file is missing, choose **Set up local captions** on the Dashboard, then **Download model** in Settings. BatchDrop fetches the Q4_K_M model and Q8_0 vision projector from [Huihui Qwen3.5 4B on Hugging Face](https://huggingface.co/mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF/tree/9d3aebb998fcf084086a3d1c60c31035fcfbf8e1). Both files total 3.07 GB. The app checks file sizes and SHA-256 before installing each file in `local-ai/models`. No Civitai key is needed.
 
-Cancel keeps completed files. Retry starts the unfinished file again. **Verify files** checks both files offline. A mismatched file stays untouched. Move it aside manually if you want the default version. The trusted `local-ai/runtime/llama-server.exe` runtime is still a separate prerequisite.
+Cancel keeps completed model files. Retry starts the unfinished file again. **Verify files** checks both files offline. A mismatched file stays untouched. Move it aside manually if you want the default version.
+
+For a missing caption runtime on Windows x64, open **Settings → Get runtime** and choose one download from [llama.cpp b12843](https://github.com/ggml-org/llama.cpp/releases/tag/b12843).
+
+- **NVIDIA CUDA 13.5** downloads about 659 MB. Allow 3 GB of temporary free space. Setup checks for a usable CUDA device before installation.
+- **CPU only** downloads about 25 MB. Allow 200 MB of temporary free space. Choose this slower option if your driver or GPU is incompatible.
+
+Setup checks SHA-256 before unpacking, tests the staged server and installs into `local-ai/runtime`. It leaves existing runtime files alone. **Check runtime** starts the local server with `--list-devices` and checks device detection without loading the model. To change builds, close BatchDrop and stop caption jobs, then move the old runtime folder aside and reopen Settings. No PyTorch, LM Studio, system PATH changes or Civitai key are needed for this setup. Running from source still requires Python and the project dependencies.
 
 ## Civitai API key
 

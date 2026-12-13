@@ -55,7 +55,8 @@ class DesktopTests(unittest.TestCase):
         return app
 
     def test_optional_model_setup(self):
-        with patch("model_setup.missing",return_value=3074409408) as missing, patch("model_setup.urlopen") as fetch:
+        with patch("model_setup.missing",return_value=3074409408) as missing, patch("model_setup.urlopen") as fetch, \
+                patch("vision.DEFAULT_SERVER",self.root/"llama-server.exe") as server:
             app=self.launch()
             self.assertTrue(app.setup_button.winfo_ismapped())
             app.setup_button.invoke()
@@ -66,6 +67,11 @@ class DesktopTests(unittest.TestCase):
             missing.return_value=0
             app.models.refresh()
             self.assertEqual(app.models.action["text"],"Verify files")
+            self.assertEqual(app.models.runtime["text"],"Get runtime")
+            self.assertTrue(app.setup_button.winfo_manager())
+            server.touch()
+            app.models.refresh()
+            self.assertEqual(app.models.runtime["text"],"Check runtime")
             self.assertFalse(app.setup_button.winfo_manager())
             fetch.assert_not_called()
             app.close()

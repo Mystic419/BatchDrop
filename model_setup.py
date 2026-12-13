@@ -104,6 +104,8 @@ class ModelPanel:
         self.frame.pack(fill="x",pady=(0,6))
         self.action=button(self.frame,"",self.click)
         self.action.pack(side="right")
+        self.runtime=button(self.frame,"",self.runtime_menu)
+        self.runtime.pack(side="right",padx=6)
         label(self.frame,"Local captions   /   Huihui Qwen3.5 4B + vision projector",11,INK,True).pack(fill="x")
         self.status=label(self.frame,"",10,MUTED)
         self.status.pack(fill="x")
@@ -114,14 +116,28 @@ class ModelPanel:
             return
         needed=missing()
         self.budget=needed
-        self.offer(needed)
+        installed=vision.DEFAULT_SERVER.is_file()
+        self.offer(needed or not installed)
+        self.runtime.configure(text="Check runtime" if installed else "Get runtime",state="normal")
         text="Both files present" if not needed else f"Optional download from Hugging Face   /   {needed/1e9:.2f} GB"
         if not vision.DEFAULT_SERVER.is_file():
-            text+="   /   llama-server.exe missing"
+            text+="   /   Runtime missing"
         self.status.configure(text=text,fg=MUTED)
         self.action.configure(text="Download model" if needed else "Verify files",state="normal")
 
-    def click(self):
+    def runtime_menu(self):
+        if vision.DEFAULT_SERVER.is_file():
+            self.click("check")
+            return
+        menu=tk.Menu(self.frame,tearoff=False)
+        menu.add_command(label="Download NVIDIA CUDA 13.5  (659 MB)",command=lambda:self.click("cuda"))
+        menu.add_command(label="Download CPU only  (25 MB)",command=lambda:self.click("cpu"))
+        try:
+            menu.tk_popup(self.runtime.winfo_rootx(),self.runtime.winfo_rooty()+self.runtime.winfo_height())
+        finally:
+            menu.destroy()
+
+    def click(self,mode=None):
         if self.stop:
             self.stop.set()
             self.action.configure(text="Cancelling…",state="disabled")
@@ -129,15 +145,22 @@ class ModelPanel:
         stop=self.stop=threading.Event()
         budget=self.budget
         messages=SimpleQueue()
+        self.runtime.configure(state="disabled")
         self.action.configure(text="Cancel")
         self.status.configure(text="Checking local files…",fg=MUTED)
 
         def worker():
             try:
-                install(stop,lambda msg:messages.put((msg,None)),budget)
-                result="Model and projector verified."
-                if not vision.DEFAULT_SERVER.is_file():
-                    result+=" Install the llama-server runtime to enable captions."
+                def report(msg):
+                    messages.put((msg,None))
+                if mode:
+                    import runtime_setup
+                    result=runtime_setup.setup(mode,stop,report)
+                else:
+                    install(stop,report,budget)
+                    result="Model and projector verified."
+                    if not vision.DEFAULT_SERVER.is_file():
+                        result+=" Use Get runtime to enable captions."
                 messages.put((result,MINT))
             except SetupError as exc:
                 messages.put((str(exc),GOLD))
