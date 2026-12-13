@@ -54,6 +54,22 @@ class DesktopTests(unittest.TestCase):
         self.tk.update()
         return app
 
+    def test_caption_package_blocks_publishing(self):
+        import asyncio
+        async def try_connection():
+            async with b.connection(None,None):
+                self.fail("Unexpected connection")
+        with patch.object(b,"CAPTION_TEST",True):
+            app=self.launch()
+            app.go("Settings")
+            self.assertFalse(app.api_keys.frame.winfo_manager())
+            self.assertEqual(str(app.tabs["Publishing"]["state"]),"disabled")
+            app.go("Publishing")
+            self.assertEqual(app.page,"Settings")
+            with self.assertRaises(b.Stop):
+                asyncio.run(try_connection())
+            app.close()
+
     def test_optional_model_setup(self):
         with patch("model_setup.missing",return_value=3074409408) as missing, patch("model_setup.urlopen") as fetch, \
                 patch("vision.DEFAULT_SERVER",self.root/"llama-server.exe") as server:

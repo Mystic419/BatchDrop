@@ -25,6 +25,7 @@ from urllib.error import HTTPError, URLError
 from PIL import Image
 
 SITE = "https://civitai.red"
+CAPTION_TEST = Path(__file__).with_name("CAPTION_TEST").is_file()
 MAX_BYTES = 10 * 1024 * 1024
 LIMITS = "me/limits?ids=posts.daily,posts.hourly"
 
@@ -377,6 +378,7 @@ def measure_draft(key, before, fetch):
 
 @asynccontextmanager
 async def connection(server, key):
+    require(not CAPTION_TEST, "Publishing is disabled in the portable caption test.")
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     server = server.resolve(strict=True)
@@ -561,7 +563,7 @@ def main():
         print(json.dumps(scan(a.folder), indent=2))
         print("Offline suggestions only. Review grouping and confirm model version separately.")
         return
-    home = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "BatchDrop"
+    home = Path(os.environ.get("LOCALAPPDATA", Path.home())) / ("BatchDropTest" if CAPTION_TEST else "BatchDrop")
     def database():
         home.mkdir(exist_ok=True)
         return journal(home / "pilot.sqlite3")

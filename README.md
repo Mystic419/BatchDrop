@@ -4,6 +4,12 @@
 
 Windows desktop review and supervised publishing pilot
 
+## Portable caption test for Windows x64
+
+Run `python build_portable.py` from a standard Windows x64 CPython 3.14 installation with Tk and the pinned Pillow version. The ZIP in `dist` contains an isolated interpreter and a caption-only desktop build. Extract everything to a writable directory and open **Launch BatchDrop.cmd**. In Settings get the CPU runtime and download the model. Then run **Test offline caption.cmd** to generate one caption from synthetic shapes. No image files or account are required.
+
+This test build omits the publishing dependencies and hides API key controls. Its separate journal is under `%LOCALAPPDATA%\BatchDropTest`. Use manual discovery only during portable testing so the Windows schedule stays unchanged.
+
 ## Open the desktop app
 
 Double-click **Launch BatchDrop.cmd** in the project folder. It starts the installed Python 3.14 windowed runtime on this PC and falls back to pythonw.exe on PATH if that install is absent. It does not change Windows file associations. BatchDrop.pyw can also be opened with the working Python 3.14 interpreter. A terminal fallback is `python desktop.py`. All three use the same local journal.

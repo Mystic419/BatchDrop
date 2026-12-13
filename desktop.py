@@ -90,6 +90,10 @@ class Desktop:
         self.frames={name:tk.Frame(root,bg=BG) for name in PAGES}
         self.dashboard()
         self.preferences()
+        if batchdrop.CAPTION_TEST:
+            root.title("BatchDrop   /   Portable caption test")
+            self.tabs["Publishing"].configure(state="disabled")
+            self.api_keys.frame.pack_forget()
         self.sync_picker()
         self.go("Dashboard")
         self.poll()
@@ -112,6 +116,9 @@ class Desktop:
 
     def go(self,page,number=None):
         self.flash()
+        if page=="Publishing" and batchdrop.CAPTION_TEST:
+            self.flash("Publishing is disabled in the portable caption test.")
+            return
         if number and number not in self.items:
             self.refresh()
             if number not in self.items:
@@ -132,8 +139,9 @@ class Desktop:
             self.queue.cancel()
         if self.page=="Settings" and page!="Settings":
             self.api_keys.clear()
-        if page=="Settings" and self.page!="Settings":
+        if page=="Settings" and self.page!="Settings" and not batchdrop.CAPTION_TEST:
             self.api_keys.refresh(bool(self.queue and self.queue.session))
+        if page=="Settings" and self.page!="Settings":
             self.models.refresh()
         if switching:
             self.number=target
@@ -278,7 +286,9 @@ class Desktop:
         button(controls,"Save defaults",self.save_fields,True).pack(side="left")
         button(controls,"Revert",self.reset_fields).pack(side="left",padx=8)
         button(controls,"Discovery settings",lambda:self.go("Discovery")).pack(side="right")
-        label(f,"Publishing requires a separate start. Choose the saved key or enter a one-time key for each session.",10,MUTED).pack(fill="x")
+        note=("Caption test only. Run Test offline caption.cmd after setup. Publishing is disabled."
+              if batchdrop.CAPTION_TEST else "Publishing requires a separate start. Choose the saved key or enter a one-time key for each session.")
+        label(f,note,10,MUTED).pack(fill="x")
 
     def reset_fields(self):
         for k,v in s.defaults(self.db).items():
@@ -378,7 +388,7 @@ def main():
     root=tk.Tk()
     db=None
     try:
-        home=Path(os.environ.get("LOCALAPPDATA",Path.home()))/"BatchDrop"
+        home=Path(os.environ.get("LOCALAPPDATA",Path.home()))/("BatchDropTest" if batchdrop.CAPTION_TEST else "BatchDrop")
         home.mkdir(exist_ok=True)
         db=batchdrop.journal(home/"pilot.sqlite3")
         def handle_error(*_):
