@@ -7,7 +7,8 @@ import shutil
 import tempfile
 import threading
 import tkinter as tk
-from urllib.error import URLError
+from tkinter import ttk
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 import vision
@@ -104,11 +105,18 @@ class ModelPanel:
         self.frame.pack(fill="x",pady=(0,6))
         self.action=button(self.frame,"",self.click)
         self.action.pack(side="right")
-        self.runtime=button(self.frame,"",self.runtime_menu)
-        self.runtime.pack(side="right",padx=6)
+        choices=tk.Frame(self.frame,bg=CARD)
+        choices.pack(side="right",padx=6)
+        self.runtime=button(choices,"Check runtime",lambda:self.click("check"))
+        self.cuda=button(choices,"Download CUDA (659 MB)",lambda:self.click("cuda"),True)
+        self.cpu=button(choices,"Download CPU (25 MB)",lambda:self.click("cpu"))
+        for item in (self.cpu,self.cuda):
+            item.configure(padx=7)
         label(self.frame,"Local captions   /   Huihui Qwen3.5 4B + vision projector",11,INK,True).pack(fill="x")
         self.status=label(self.frame,"",10,MUTED)
         self.status.pack(fill="x")
+        self.progress=ttk.Progressbar(self.frame,mode="indeterminate")
+        self.last_result=None
         self.refresh()
 
     def refresh(self):
@@ -118,36 +126,42 @@ class ModelPanel:
         self.budget=needed
         installed=vision.DEFAULT_SERVER.is_file()
         self.offer(needed or not installed)
-        self.runtime.configure(text="Check runtime" if installed else "Get runtime",state="normal")
-        text="Both files present" if not needed else f"Optional download from Hugging Face   /   {needed/1e9:.2f} GB"
-        if not vision.DEFAULT_SERVER.is_file():
-            text+="   /   Runtime missing"
-        self.status.configure(text=text,fg=MUTED)
+        for item in (self.runtime,self.cuda,self.cpu):
+            item.pack_forget()
+            item.configure(state="normal")
+        if installed:
+            self.runtime.pack()
+        else:
+            self.cuda.pack(side="left",padx=(0,6))
+            self.cpu.pack(side="left")
+        text="Both files present" if not needed else f"Model download from Hugging Face   /   {needed/1e9:.2f} GB"
+        if not installed:
+            text+="   /   Choose a runtime"
+        if self.last_result and self.last_result[:2]==(needed,installed):
+            self.status.configure(text=self.last_result[2],fg=self.last_result[3])
+        else:
+            self.last_result=None
+            self.status.configure(text=text,fg=MUTED)
         self.action.configure(text="Download model" if needed else "Verify files",state="normal")
-
-    def runtime_menu(self):
-        if vision.DEFAULT_SERVER.is_file():
-            self.click("check")
-            return
-        menu=tk.Menu(self.frame,tearoff=False)
-        menu.add_command(label="Download NVIDIA CUDA 13.5  (659 MB)",command=lambda:self.click("cuda"))
-        menu.add_command(label="Download CPU only  (25 MB)",command=lambda:self.click("cpu"))
-        try:
-            menu.tk_popup(self.runtime.winfo_rootx(),self.runtime.winfo_rooty()+self.runtime.winfo_height())
-        finally:
-            menu.destroy()
 
     def click(self,mode=None):
         if self.stop:
-            self.stop.set()
-            self.action.configure(text="Cancelling…",state="disabled")
+            if mode is None:
+                self.stop.set()
+                self.action.configure(text="Cancelling...",state="disabled")
             return
         stop=self.stop=threading.Event()
         budget=self.budget
         messages=SimpleQueue()
-        self.runtime.configure(state="disabled")
+        self.last_result=None
+        for item in (self.runtime,self.cuda,self.cpu):
+            item.configure(state="disabled")
         self.action.configure(text="Cancel")
-        self.status.configure(text="Checking local files…",fg=MUTED)
+        start={"cuda":"Starting NVIDIA CUDA download...","cpu":"Starting CPU download...",
+               "check":"Checking runtime..."}.get(mode,"Checking local files...")
+        self.status.configure(text=start,fg=MINT)
+        self.progress.place(relx=0,rely=1,relwidth=1,height=4,anchor="sw")
+        self.progress.start(30)
 
         def worker():
             try:
@@ -160,10 +174,14 @@ class ModelPanel:
                     install(stop,report,budget)
                     result="Model and projector verified."
                     if not vision.DEFAULT_SERVER.is_file():
-                        result+=" Use Get runtime to enable captions."
+                        result+=" Choose CUDA or CPU."
                 messages.put((result,MINT))
             except SetupError as exc:
                 messages.put((str(exc),GOLD))
+            except HTTPError as exc:
+                messages.put((f"Download failed (HTTP {exc.code}). Try again later.",GOLD))
+            except PermissionError:
+                messages.put(("Access denied. Check the app folder permissions.",GOLD))
             except (URLError,TimeoutError,ConnectionError):
                 messages.put(("Connection failed. Check your network and retry.",GOLD))
             except Exception:
@@ -173,9 +191,11 @@ class ModelPanel:
             while not messages.empty():
                 text,color=messages.get()
                 if color:
+                    self.progress.stop()
+                    self.progress.place_forget()
                     self.timer=self.stop=None
+                    self.last_result=(missing(),vision.DEFAULT_SERVER.is_file(),text,color)
                     self.refresh()
-                    self.status.configure(text=text,fg=color)
                     return
                 self.status.configure(text=text)
             self.timer=self.frame.after(150,poll)
@@ -184,6 +204,7 @@ class ModelPanel:
         poll()
 
     def close(self):
+        self.progress.stop()
         if self.stop:
             self.stop.set()
         if self.timer:

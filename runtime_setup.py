@@ -68,6 +68,7 @@ def setup(mode, stop, report):
         report("Checking the local caption runtime...")
         return probe(server)
     packages = PACKAGES[mode]
+    name_tag="NVIDIA CUDA" if mode=="cuda" else "CPU"
     if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
         raise SetupError("Existing runtime folder kept. Move it aside before reinstalling.")
     folder.parent.mkdir(parents=True, exist_ok=True)
@@ -79,12 +80,12 @@ def setup(mode, stop, report):
         stage = Path(tmp)/"runtime"
         stage.mkdir()
         done = 0
-        for name,size,digest in packages:
+        for index,(name,size,digest) in enumerate(packages,1):
             check_stop(stop)
-            report("Connecting to GitHub...")
+            report(f"{name_tag}   /   Connecting to GitHub (file {index} of {len(packages)})...")
             archive = Path(tmp)/name
             def progress(n):
-                report(f"Runtime download   {(done+n)*100//total}%    {(done+n)/1e6:.1f} / {total/1e6:.1f} MB")
+                report(f"{name_tag} download   {(done+n)*100//total}%    {(done+n)/1e6:.1f} / {total/1e6:.1f} MB")
             with urlopen(BASE+name, timeout=30) as response, archive.open("xb") as output:
                 if response.status != 200 or not response.geturl().startswith("https://"):
                     raise SetupError("Unexpected download response.")

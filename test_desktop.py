@@ -259,13 +259,50 @@ class DesktopTests(unittest.TestCase):
             missing.return_value=0
             app.models.refresh()
             self.assertEqual(app.models.action["text"],"Verify files")
-            self.assertEqual(app.models.runtime["text"],"Get runtime")
+            self.assertTrue(app.models.cuda.winfo_manager())
+            self.assertTrue(app.models.cpu.winfo_manager())
+            self.assertFalse(app.models.runtime.winfo_manager())
             self.assertTrue(app.setup_button.winfo_manager())
             server.touch()
             app.models.refresh()
             self.assertEqual(app.models.runtime["text"],"Check runtime")
+            self.assertFalse(app.models.cuda.winfo_manager())
+            self.assertFalse(app.models.cpu.winfo_manager())
             self.assertFalse(app.setup_button.winfo_manager())
             fetch.assert_not_called()
+            app.close()
+
+    def test_runtime_buttons_and_visible_status(self):
+        with patch("vision.DEFAULT_SERVER",self.root/"llama-server.exe"), patch("runtime_setup.setup") as setup:
+            app=self.launch()
+            app.go("Settings")
+            p=app.models
+            self.tk.update()
+            def simulate(mode,stop,report):
+                report("Downloading "+mode)
+                stop.wait(3)
+                raise desktop.model_setup.SetupError("Cancelled")
+            setup.side_effect=simulate
+            p.cuda.invoke()
+            self.tk.update()
+            self.assertTrue(p.progress.winfo_ismapped())
+            self.assertIn("cuda",p.status["text"].lower())
+            self.assertEqual(str(p.cpu["state"]),"disabled")
+            self.assertEqual(p.action["text"],"Cancel")
+            p.action.invoke()
+            self.tk.after(450,self.tk.quit)
+            self.tk.mainloop()
+            self.assertEqual(setup.call_args.args[0],"cuda")
+            self.assertEqual(p.status["text"],"Cancelled")
+            self.assertFalse(p.progress.winfo_ismapped())
+            setup.side_effect=desktop.model_setup.SetupError("Insufficient space")
+            p.cpu.invoke()
+            self.tk.after(450,self.tk.quit)
+            self.tk.mainloop()
+            self.assertEqual(setup.call_args.args[0],"cpu")
+            app.go("Dashboard")
+            app.go("Settings")
+            self.assertEqual(p.status["text"],"Insufficient space")
             app.close()
 
     def test_first_launch_and_new_review(self):

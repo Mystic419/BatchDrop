@@ -6,7 +6,7 @@ Windows desktop review and supervised publishing pilot
 
 ## Full portable preview for Windows x64
 
-Extract the entire **BatchDrop-Windows-x64-Preview-2.zip** into a writable folder. Close any other running copy and double-click **Launch BatchDrop.cmd**. The preview includes its own Python, Node.js and bundled Civitai MCP server. Caption models and llama.cpp remain optional downloads in Settings. The full preview shares the source app's current-user journal, scheduled task name and Windows credential. Disable startup and scheduled discovery before moving the folder. Running two copies against the same journal is discouraged.
+Extract the entire **BatchDrop-Windows-x64-Preview-3.zip** into a writable folder. Close any other running copy and double-click **Launch BatchDrop.cmd**. The preview includes its own Python, Node.js and bundled Civitai MCP server. Caption models and llama.cpp remain optional downloads in Settings. The full preview shares the source app's current-user journal, scheduled task name and Windows credential. Disable startup and scheduled discovery before moving the folder. Running two copies against the same journal is discouraged.
 
 **This build can publish real posts.** Check image order, gallery, text and embedded metadata before approval. Publishing requires a separate confirmation. Dashboard → About shows the version and optional [Ko-fi support page](https://ko-fi.com/mystic419). The browser opens only on request.
 
@@ -54,7 +54,7 @@ When either default file is missing, choose **Set up local captions** on the Das
 
 Cancel keeps completed model files. Retry starts the unfinished file again. **Verify files** checks both files offline. A mismatched file stays untouched. Move it aside manually if you want the default version.
 
-For a missing caption runtime on Windows x64, open **Settings → Get runtime** and choose one download from [llama.cpp b12843](https://github.com/ggml-org/llama.cpp/releases/tag/b12843).
+For a missing caption runtime on Windows x64, open **Settings** and select **Download CUDA** or **Download CPU**. Progress appears below the model name. Packages come from [llama.cpp b12843](https://github.com/ggml-org/llama.cpp/releases/tag/b12843).
 
 - **NVIDIA CUDA 13.5** downloads about 659 MB. Allow 3 GB of temporary free space. Setup checks for a usable CUDA device before installation.
 - **CPU only** downloads about 25 MB. Allow 200 MB of temporary free space. Choose this slower option if your driver or GPU is incompatible.

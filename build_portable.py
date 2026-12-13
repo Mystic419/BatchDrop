@@ -18,7 +18,7 @@ NOTES = """BatchDrop | Windows x64 caption test
 
 1. Extract the entire ZIP into a writable folder. Keep all files together.
 2. Open Launch BatchDrop.cmd and choose Settings.
-3. Choose Get runtime, then CPU only for a laptop without NVIDIA graphics.
+3. Choose Download CPU for a laptop without NVIDIA graphics.
 4. Choose Download model. Allow about 4 GB free and keep the app open.
 5. After setup, run Test offline caption.cmd. Internet can be disconnected for this step.
    The expected image is a red circle beside a blue square. No personal images are used.
@@ -95,7 +95,7 @@ def build(full=False):
         prefix='@echo off\nsetlocal\ncd /d "%~dp0app" || exit /b 1\nset "TCL_LIBRARY=%CD%\\python\\tcl\\tcl8.6"\nset "TK_LIBRARY=%CD%\\python\\tcl\\tk8.6"\n'
         (root/"Launch BatchDrop.cmd").write_text(prefix+'start "" "%CD%\\python\\pythonw.exe" -B "%CD%\\BatchDrop.pyw"\n',encoding="ascii")
         (root/"Test offline caption.cmd").write_text(prefix+'"python\\python.exe" -B offline_caption.py\npause\n',encoding="ascii")
-        archive=Path(tmp)/("BatchDrop-Windows-x64-Preview-2.zip" if full else "BatchDrop-Windows-x64-Caption-Test.zip")
+        archive=Path(tmp)/("BatchDrop-Windows-x64-Preview-3.zip" if full else "BatchDrop-Windows-x64-Caption-Test.zip")
         with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=5) as z:
             for p in sorted(root.rglob("*")):
                 if p.is_file():

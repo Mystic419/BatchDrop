@@ -100,7 +100,7 @@ def smoke():
 
 
 def test_zip():
-    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-Preview-2.zip"
+    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-Preview-3.zip"
     with tempfile.TemporaryDirectory(prefix="BatchDrop check ") as tmp:
         with zipfile.ZipFile(archive) as z:
             assert z.testzip() is None
