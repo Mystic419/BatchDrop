@@ -10,7 +10,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent
 APP = """api_settings batchdrop captions desktop discovery discovery_monitor model_setup
-offline_caption preparation queue_ui review_ui runtime_setup scheduler vision""".split()
+offline_caption preparation queue_ui review_ui runtime_setup scheduler tray vision""".split()
 EXTRA = """BatchDrop.pyw discovery_task.ps1 caption_instructions.txt description_instructions.txt
 title_instructions.txt""".split()
 NOTES = """BatchDrop | Windows x64 caption test
@@ -50,6 +50,12 @@ def build():
         for name in ["python.exe","pythonw.exe","python314.dll","python3.dll","vcruntime140.dll","vcruntime140_1.dll","LICENSE.txt"]:
             shutil.copyfile(py/name,runtime/name)
         (runtime/"python314._pth").write_text(".\nDLLs\nLib\n..\n",encoding="ascii")
+        windows=metadata.distribution("pywin32")
+        if windows.version!="311":
+            raise RuntimeError("Use the pinned pywin32 version")
+        for file in ("win32/win32gui.pyd","win32/lib/win32con.py","pywin32_system32/pywintypes314.dll"):
+            shutil.copyfile(windows.locate_file(file),runtime/Path(file).name)
+        shutil.copyfile(windows.locate_file("win32/license.txt"),runtime/"pywin32-license.txt")
         for name in ["DLLs","Lib","tcl/tcl8","tcl/tcl8.6","tcl/tk8.6"]:
             shutil.copytree(py/name,runtime/name,ignore=shutil.ignore_patterns(
                 "__pycache__","*.pyc","site-packages","test","tests","ensurepip","idlelib","venv",

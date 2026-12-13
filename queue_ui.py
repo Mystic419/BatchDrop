@@ -175,20 +175,26 @@ class QueueWindow:
 
     def poll(self):
         try:
-            self.refresh()
+            if self.session or not getattr(self.owner,"hidden",False):
+                self.refresh()
         except sqlite3.Error:
             self.status.configure(text="Queue unavailable. Waiting for local storage.",fg=GOLD)
             self.review.configure(state="disabled")
         self.timer=self.win.after(1000,self.poll)
 
     def refresh(self):
+        ended=None
         if self.session and not self.session.is_alive():
-            failed=self.session.failed
-            self.session=None
-            if failed:
-                messagebox.showerror("Session stopped","Check history and Civitai before retrying. Reservations are retained.",parent=self.win)
+            ended=self.session
         until,paused,left,at=self.db.execute("SELECT until_at,paused,remaining,checked FROM pacing WHERE id=1").fetchone()
         rows=posts(self.db,self.number)
+        if ended:
+            self.session=None
+            done=sum(p.state=="processing" for job,p in rows.items() if job in self.last_session)
+            if hasattr(self.owner,"session_ended"):
+                self.owner.session_ended(ended.failed,paused,done,len(self.last_session))
+            if ended.failed:
+                messagebox.showerror("Session stopped","Check history and Civitai before retrying. Reservations are retained.",parent=self.win)
         for job in self.rows.keys()-rows.keys():
             self.tree.delete(job)
         for index,(job,p) in enumerate(rows.items()):

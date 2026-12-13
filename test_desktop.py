@@ -70,6 +70,86 @@ class DesktopTests(unittest.TestCase):
                 asyncio.run(try_connection())
             app.close()
 
+    def test_tray_pause_resume_preserves_approval(self):
+        one=self.setup_review(1)
+        s.approve(self.db,one,s.snapshot(self.db,one),1,dict(title="Sample",description="Green square."),s.settings(self.db,one))
+        app=self.launch()
+        app.tray=Mock()
+        app.hide()
+        self.assertEqual(self.tk.state(),"withdrawn")
+        with patch("queue_ui.Session") as worker:
+            app.tray_action("pause")
+            self.assertTrue(app.paused)
+            self.assertTrue(app.hidden)
+            app.tray_action("resume")
+            self.assertFalse(app.paused)
+            self.assertFalse(app.hidden)
+            self.assertEqual(app.page,"Publishing")
+            self.assertFalse(app.queue.pending)
+            worker.assert_not_called()
+        self.assertEqual(s.states(self.db,one)[1][0],"approved")
+        app.queue.session=Mock()
+        app.hide()
+        app.tray_action("quit")
+        self.assertTrue(self.tk.winfo_exists())
+        self.assertFalse(app.hidden)
+        app.queue.session=None
+        app.close()
+
+    def test_tray_scan_and_session_notices(self):
+        app=self.launch()
+        app.tray=Mock()
+        app.hide()
+        with self.db:
+            self.db.execute("INSERT INTO discovery_runs(status) VALUES('No new images.')")
+        app.refresh()
+        app.tray.notify.assert_not_called()
+        with self.db:
+            self.db.execute("INSERT INTO discovery_runs(status) VALUES('Discovery failed')")
+        app.refresh()
+        app.refresh()
+        app.tray.notify.assert_called_once()
+        self.assertTrue(app.tray.notify.call_args.args[-1])
+        app.session_ended(False,False,2,2)
+        self.assertIn("2 of 2",app.tray.notify.call_args.args[1])
+        app.session_ended(True,False,0,2)
+        self.assertFalse(app.hidden)
+        app.close()
+
+    @unittest.skipIf(desktop.tray.gui is None,"Windows only")
+    def test_tray_native_message_loop(self):
+        tray=desktop.tray
+        g=tray.gui
+        with patch.object(g,"Shell_NotifyIcon") as shell:
+            app=desktop.Desktop(self.tk,self.db,with_tray=True)
+            self.tk.geometry("990x690+5000+5000")
+            self.tk.deiconify()
+            self.tk.update()
+            self.tk.iconify()
+            self.tk.update()
+            self.assertTrue(app.hidden)
+            t=app.tray
+            g.PostMessage(t.hwnd,t.callback,1,tray.win.WM_LBUTTONUP)
+            self.tk.after(450,self.tk.quit)
+            self.tk.mainloop()
+            self.assertFalse(app.hidden)
+            with patch.object(g,"TrackPopupMenu",return_value=1):
+                t.menu()
+            t.restart()
+            self.assertEqual(shell.call_args.args[0],g.NIM_ADD)
+            app.close()
+            self.assertEqual(shell.call_args.args[0],g.NIM_DELETE)
+
+    @unittest.skipIf(desktop.tray.gui is None,"Windows only")
+    def test_tray_shell_access_denied(self):
+        g=desktop.tray.gui
+        with patch.object(g,"Shell_NotifyIcon",side_effect=g.error(5,"Shell_NotifyIcon","Denied")):
+            app=desktop.Desktop(self.tk,self.db,with_tray=True)
+            self.assertIsNone(app.tray)
+            app.hide()
+            self.assertFalse(app.hidden)
+            app.close()
+
     def test_optional_model_setup(self):
         with patch("model_setup.missing",return_value=3074409408) as missing, patch("model_setup.urlopen") as fetch, \
                 patch("vision.DEFAULT_SERVER",self.root/"llama-server.exe") as server:

@@ -20,7 +20,15 @@ Double-click **Launch BatchDrop.cmd** in the project folder. It starts the insta
 - **Publishing** shows only the selected review. It requires explicit selection, confirmation and a session key. Leaving an unconfirmed release clears the key. A running session continues across sections. Pause it and wait for completion before switching reviews or closing BatchDrop.
 - **Settings** saves default local release time, group size, interval, cycle size, cooldown and missed-release policy. Defaults apply when a review first gets a schedule. Saved schedules stay intact.
 
-Opening the app does not scan folders, publish pending approvals or change Windows tasks. This launcher requires the existing Python dependencies. There is no system tray service or standalone installer yet.
+Opening the app does not scan folders, publish pending approvals or change Windows tasks. The source launcher requires the existing Python dependencies.
+
+## Windows system tray
+
+Minimize the desktop or choose **Hide to tray** to keep an authorized session running. Click the BatchDrop icon to restore the same page. Windows may put the icon under the hidden icons arrow. If the tray is unavailable, use normal taskbar minimization.
+
+Right-click for discovery progress, publishing status, the next scheduled time and the last known allowance. **Pause all publishing** lets the current post finish. **Clear pause and review** returns to Publishing, where you must select and confirm a new session. No tray action starts uploads.
+
+While hidden, BatchDrop requests Windows notifications when discovery has results or warnings, a post needs attention or a publishing session ends. Windows notification settings control delivery. Empty scans stay quiet. **X** and **Quit BatchDrop** exit the desktop after the usual checks for active publishing and unsaved edits. Independently scheduled discovery runs separately. Keep Windows awake for publishing.
 
 ## Optional local captions
 
@@ -84,7 +92,7 @@ Under **Release schedule**, the afternoon preset previews the next 3 PM local re
 4. **Pause all** affects all reviews using this journal. Allow the current post to finish. **Clear pause** enables a new start. Select and confirm again to resume. Closing the queue while its worker runs is blocked.
 5. Select one acknowledged post and use **Open post** to check it in your browser. Processing indicates a receipt. For uncertainty or interrupted transfers, inspect history and the account before retrying. Selecting a held row shows its reason.
 
-The single command retains its separate terminal confirmation. Tray operation and unattended restarts are not included.
+The single command retains its separate terminal confirmation. Tray operation is available in the desktop only.
 
 ### Schedule one batch separately
 
@@ -100,7 +108,7 @@ Only when ready to publish publicly, `python batchdrop.py run-queue` lists pendi
 
 Use `python batchdrop.py pause` in another terminal to request a stop after the current post. After the worker exits, `python batchdrop.py resume` clears the pause. Start a new supervised session to continue. Closing the process loses no saved approvals. If a write was in flight, inspect history and Civitai before taking further action. Processing means acknowledged by the server, not independently confirmed in the gallery.
 
-The default missed-release policy shifts overdue groups forward when at least one interval late. **available** keeps the original targets and continues in order subject to pacing. **hold** sets late items aside for review. The scheduler defers on exhausted rolling windows, observes read-side Retry-After and retries transient reads up to five attempts. Timeouts and interrupted writes stop the queue with reservations intact. No automatic replay, overnight system wake or tray service.
+The default missed-release policy shifts overdue groups forward when at least one interval late. **available** keeps the original targets and continues in order subject to pacing. **hold** sets late items aside for review. The scheduler defers on exhausted rolling windows, observes read-side Retry-After and retries transient reads up to five attempts. Timeouts and interrupted writes stop the queue with reservations intact. No automatic replay or overnight system wake.
 
 ## Prepare a folder for review
 

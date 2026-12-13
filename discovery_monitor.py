@@ -16,7 +16,7 @@ def latest(db):
         FROM discovery_runs r LEFT JOIN discovery_progress p ON p.run=r.id
         ORDER BY r.id DESC LIMIT 1""").fetchone()
     if not row:
-        return dict(title="Waiting for discovery",detail="No scans recorded yet.",fraction=0,review=None,
+        return dict(run=None,title="Waiting for discovery",detail="No scans recorded yet.",fraction=0,review=None,
                     counts="",active=False,warning=False,stamp="")
     run,started,status,review,total,done,saved,finished,missing=row
     active=status=="Scanning" or status.startswith("Captioning")
@@ -53,7 +53,7 @@ def latest(db):
                 title="Finished with missing captions"
                 detail="Missing batches   "+", ".join(map(str,gaps[:15]))+(" ..." if len(gaps)>15 else "")
                 warning=True
-    return dict(title=title,detail=detail,fraction=fraction,review=review,counts=counts,
+    return dict(run=run,title=title,detail=detail,fraction=fraction,review=review,counts=counts,
                 active=active,warning=warning,stamp=stamp)
 
 

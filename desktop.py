@@ -15,6 +15,7 @@ import discovery_monitor
 import queue_ui
 import review_ui
 import scheduler as s
+import tray
 from review_ui import BG, CARD, GOLD, MINT, MUTED, WELL, INK, LINE, button, entry, label
 
 PAGES=("Dashboard","Discovery","Review","Publishing","Settings")
@@ -37,6 +38,7 @@ def theme(root):
     for y,color in ((53,"#38796f"),(35,"#4eb49e"),(17,MINT)):
         draw.polygon([(15,y+23),(64,y),(113,y+23),(64,y+46)],fill=color,outline=BG,width=4)
     root.mark=ImageTk.PhotoImage(mark,master=root)
+    root.tray_image=mark
     root.iconphoto(True,root.mark)
     style=ttk.Style(root)
     style.theme_use("clam")
@@ -54,7 +56,7 @@ def theme(root):
 
 
 class Desktop:
-    def __init__(self,root,db):
+    def __init__(self,root,db,*,with_tray=False):
         self.root,self.db=root,db
         s.schema(db)
         discovery.schema(db)
@@ -66,6 +68,9 @@ class Desktop:
         root.protocol("WM_DELETE_WINDOW",self.close)
         self.page=self.editor=self.queue=self.timer=self.flash_timer=None
         self.version=None
+        self.tray=None
+        self.hidden=False
+        self.scan_event=None
         self.items=inventory(db)
         self.number=next((n for n,(_,_,total,_,locked) in self.items.items() if total>locked),
                          next(iter(self.items),None))
@@ -83,6 +88,8 @@ class Desktop:
         self.picker.bind("<<ComboboxSelected>>",self.pick)
         self.footer=tk.Frame(root,bg=WELL,padx=16,pady=5)
         self.footer.pack(side="bottom",fill="x")
+        self.hide_button=button(self.footer,"Hide to tray",self.hide)
+        self.hide_button.configure(pady=1,padx=8)
         self.indicator=label(self.footer,"",10,MUTED)
         self.indicator.pack(side="left")
         self.message=label(self.footer,"",10,GOLD,True)
@@ -96,7 +103,118 @@ class Desktop:
             self.api_keys.frame.pack_forget()
         self.sync_picker()
         self.go("Dashboard")
+        if with_tray:
+            self.tray=tray.attach(root,root.tray_image,self.tray_action)
+            if self.tray:
+                self.hide_button.pack(side="right",padx=(10,0))
+                root.bind("<Unmap>",self.minimized,add="+")
+                root.bind("<Destroy>",self.cleanup_tray,add="+")
+            else:
+                self.flash("Tray unavailable. Minimize to the taskbar.")
         self.poll()
+
+    def cleanup_tray(self,event=None):
+        if self.tray and (event is None or event.widget==self.root):
+            self.tray.close()
+            self.tray=None
+
+    def minimized(self,event):
+        if event.widget==self.root and self.tray and self.root.state()=="iconic":
+            self.hide()
+
+    def hide(self):
+        if not self.tray or self.hidden or self.root.grab_current():
+            return
+        if not self.update_tray(force=True):
+            return
+        self.hidden=True
+        self.root.withdraw()
+
+    def restore(self):
+        self.hidden=False
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+
+    def tray_action(self,action):
+        if action=="unavailable":
+            self.cleanup_tray()
+            self.hide_button.pack_forget()
+            self.restore()
+            self.flash("Tray unavailable. Minimize to the taskbar.")
+        elif action=="menu":
+            if self.tray:
+                self.tray.menu()
+        elif action in ("pause","resume") and not batchdrop.CAPTION_TEST:
+            resume=action=="resume"
+            if resume and self.queue and self.queue.session:
+                self.restore()
+                self.flash("Wait for the current session to stop.")
+                return
+            try:
+                with self.db:
+                    self.db.execute("UPDATE pacing SET paused=? WHERE id=1",(int(not resume),))
+                if self.queue:
+                    self.queue.cancel()
+                    self.queue.refresh()
+                self.refresh()
+                self.update_tray()
+                if resume:
+                    self.restore()
+                    self.go("Publishing")
+                    self.flash("Pause cleared. Review your selection before starting.")
+            except sqlite3.Error:
+                self.restore()
+                messagebox.showerror("Queue control failed","Check the publishing queue.",parent=self.root)
+        else:
+            self.restore()
+            if action=="quit":
+                self.close()
+            elif action=="publishing":
+                self.go("Publishing")
+            elif action=="discovery":
+                self.go("Discovery")
+
+    def update_tray(self,force=False):
+        if not self.tray:
+            return False
+        q=self.queue
+        running=bool(q and q.session)
+        scan=self.latest_scan
+        discovery_line="Discovery idle" if scan["run"] is None else "Discovery / "+scan["title"]
+        if scan["active"] and scan["counts"]:
+            discovery_line+=" "+scan["counts"].split("    /")[0]
+        lines=[discovery_line]
+        actions=[("open","Open BatchDrop"),("discovery","Discovery")]
+        if not batchdrop.CAPTION_TEST:
+            state="Paused" if self.paused else "Publishing" if running else "Stopped"
+            if running:
+                rows=[p for p in q.rows.values() if p.job in q.last_session]
+                sent=sum(p.state=="processing" for p in rows)
+                lines.append(f"{state} / {sent} of {len(q.last_session)} acknowledged")
+                due=next((max(p.due,p.retry,self.until) for p in rows if p.state in queue_ui.READY),None)
+            else:
+                lines.append(f"{state} / {self.ready_count} pending / {self.held_count} held")
+                due=self.next_due
+            if due is not None:
+                lines.append(("Next release " if running and not self.paused else "Pending ")+s.local_time(due))
+            lines.append(self.last_slots)
+            actions.append(("publishing","Publishing"))
+            if self.paused and not running:
+                actions.append(("resume","Clear pause and review..."))
+            elif not self.paused and (running or self.ready_count):
+                actions.append(("pause","Pause all publishing"))
+        actions.append(("quit","Quit BatchDrop"))
+        return self.tray.update(lines,actions,force)
+
+    def session_ended(self,failed,paused,done,total):
+        if not self.hidden or not self.tray:
+            return
+        if failed:
+            self.restore()
+        elif not paused:
+            self.tray.notify("BatchDrop / Publishing",f"{done} of {total} acknowledged. "+
+                             ("Check the queue." if done!=total else "Session complete."),done!=total)
 
     def sync_picker(self):
         self.picker.configure(values=[f"Review {n}" for n in self.items],
@@ -324,7 +442,7 @@ class Desktop:
         if self.number and self.reviews.selection()!=(str(self.number),):
             self.reviews.selection_set(str(self.number))
             self.reviews.see(str(self.number))
-        _,paused,left,checked=self.db.execute("SELECT until_at,paused,remaining,checked FROM pacing WHERE id=1").fetchone()
+        self.until,paused,left,checked=self.db.execute("SELECT until_at,paused,remaining,checked FROM pacing WHERE id=1").fetchone()
         rows=self.db.execute("SELECT review,batch,due,state,retry FROM releases JOIN jobs ON id=job ORDER BY due,review,position").fetchall()
         pending=[r for r in rows if r[3] in queue_ui.READY]
         held=sum(r[3] in ("held","uncertain","reconcile") for r in rows)
@@ -332,6 +450,18 @@ class Desktop:
         for i,value in enumerate((waiting,len(pending),held,left if checked else "—")):
             self.cards[i].configure(text=str(value),fg=GOLD if i==2 and held else MINT)
         recent=discovery_monitor.latest(self.db)
+        self.latest_scan=recent
+        event=(recent["run"],recent["active"])
+        if self.hidden and self.tray:
+            if (self.scan_event and event!=self.scan_event and not recent["active"]
+                    and (recent["review"] or recent["counts"] or recent["warning"])):
+                self.tray.notify("BatchDrop / Discovery",recent["title"]+". "+recent["counts"],recent["warning"])
+            if held>self.held_count:
+                self.tray.notify("BatchDrop / Publishing","Check the queue before retrying any posts.",True)
+        self.scan_event=event
+        self.ready_count,self.held_count=len(pending),held
+        self.next_due=max(pending[0][2],pending[0][4],self.until) if pending else None
+        self.last_slots=f"Last check / {left} slots" if checked else "Allowance not checked"
         cfg=discovery.settings(self.db)
         schedule=f"Scheduled {cfg['at']} local" if cfg["enabled"] else "Manual"
         text=recent["counts"] or recent["detail"]
@@ -360,11 +490,14 @@ class Desktop:
             status="Publishing paused" if self.paused else (
                 f"Publishing session running   /   Review {self.number}" if active else "Publisher stopped")
             self.indicator.configure(text=status,fg=GOLD if self.paused else MINT if active else MUTED)
+            self.update_tray()
         except sqlite3.Error:
             self.indicator.configure(text="Waiting for local storage",fg=GOLD)
         self.timer=self.root.after(2000,self.poll)
 
     def close(self):
+        if self.hidden:
+            self.restore()
         if self.queue and self.queue.session:
             self.go("Publishing")
             self.flash("Pause the active session and wait for it to stop before closing.")
@@ -378,6 +511,7 @@ class Desktop:
                     self.queue.win.after_cancel(callback)
         self.api_keys.clear()
         self.models.close()
+        self.cleanup_tray()
         for callback in (self.timer,self.flash_timer):
             if callback:
                 self.root.after_cancel(callback)
@@ -394,7 +528,7 @@ def main():
         def handle_error(*_):
             messagebox.showerror("BatchDrop","Could not complete the action. Check local storage and review status.",parent=root)
         root.report_callback_exception=handle_error
-        Desktop(root,db)
+        Desktop(root,db,with_tray=True)
         root.mainloop()
     except Exception:
         messagebox.showerror("BatchDrop","Startup failed. Check the local journal and Python installation.",parent=root)
