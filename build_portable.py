@@ -44,6 +44,12 @@ and optional Credential Manager entry as the desktop source version. Data is sav
 %LOCALAPPDATA%\\BatchDrop. Disable Windows startup and scheduled discovery before moving
 the folder. Never share a used app folder containing personal images or account data.
 
+Before upgrading, finish active work, quit from the tray and back up the entire
+%LOCALAPPDATA%\\BatchDrop folder, including pilot.sqlite3, to a private location.
+The journal preserves captions, receipts and duplicate protection. It cannot
+recover original images. After restoring, check Civitai for newer posts and drafts
+before scanning or resuming. Older approvals may already have been published.
+
 This is a private testing build. Third-party notices are under app/python,
 app/node and app/civitai-mcp-server. Support is optional at https://ko-fi.com/mystic419.
 """

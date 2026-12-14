@@ -106,7 +106,121 @@ def smoke():
     db.close()
 
 
-def test_zip():
+def schedule_smoke(restart, native):
+    """Two independent packaged processes share only an isolated test profile."""
+    import time
+    import tkinter as tk
+    import uuid
+    from contextlib import asynccontextmanager, ExitStack
+    from unittest.mock import patch
+    from PIL import Image, PngImagePlugin
+    import batchdrop as b
+    import desktop, scheduler as s, preparation, tray
+
+    home=Path(os.environ["LOCALAPPDATA"])
+    if not b.PORTABLE or not (home/"schedule-test.marker").is_file() or home != Path.cwd().parents[1]:
+        raise RuntimeError("Run via test_zip in a disposable extraction")
+    db=b.journal(home/"schedule-test.sqlite3")
+    s.schema(db)
+    version=dict(modelId=7,id=42,model=dict(type="Checkpoint",name="Example"),
+                 files=[dict(type="Model",hashes=dict(AutoV2="6521AD07BE"))])
+    def read(route,*args):
+        if route==b.LIMITS:
+            return dict(limits=[dict(id="posts.daily",used=0,limit=5,
+                remaining=5,window="rolling",windowSeconds=86400)])
+        assert route=="model-versions/42"
+        return version
+
+    calls=[]
+    @asynccontextmanager
+    async def publisher(*args):
+        async def send(name,params):
+            import base64
+            calls.append((name,time.time()))
+            assert not restart and app.hidden and calls[-1][1]>=due
+            if name=="upload_image":
+                assert base64.b64decode(params["data"])==expected
+                return {"uuid":str(uuid.uuid4())}
+            assert name=="create_post" and params["title"]=="Selected" and params["publish"]
+            return dict(id=13,imageIds=[91],published=True,publishedAt="2026-12-13T00:00:00Z")
+        yield send
+
+    if not restart:
+        folder=home/"fixtures"
+        folder.mkdir()
+        for n,color in enumerate(("blue","green")):
+            meta=PngImagePlugin.PngInfo()
+            meta.add_text("parameters",f"Test {n}\nSteps: 10, Seed: {n}, Model hash: 6521ad07be, Model: Test")
+            Image.new("RGB",(128,128),color).save(folder/f"{n}.png",pnginfo=meta)
+        data=preparation.discover(folder,b.inspect_image)
+        number=preparation.resolve(db,data,lambda _:version)
+        cfg=dict(start=int(time.time())-60,target=100,interval=15,cycle=10,pause=120,missed="reschedule")
+        s.configure(db,number,cfg)
+        for n,title in enumerate(("Unselected","Selected"),1):
+            selected=s.approve(db,number,s.snapshot(db,number),n,
+                               dict(title=title,description="Test image."),cfg)
+        expected=Path(data["rows"][data["groups"][1]["members"][0]-1]["path"]).read_bytes()
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(b,"SITE","http://127.0.0.1:1"))
+        stack.enter_context(patch.object(b,"connection",publisher))
+        stack.enter_context(patch.object(b,"read",read))
+        stack.enter_context(patch("api_settings.win32cred",None))
+        stack.enter_context(patch("startup.registration",return_value=False))
+        stack.enter_context(patch("tkinter.messagebox.showerror",side_effect=AssertionError("UI error")))
+        stack.enter_context(patch.object(tray.Tray,"notify"))
+        if not native:
+            stack.enter_context(patch.object(tray.gui,"Shell_NotifyIcon"))
+        root=tk.Tk()
+        root.geometry("+5000+5000")
+        errors=[]
+        root.report_callback_exception=lambda kind,*_:errors.append(kind)
+        app=desktop.Desktop(root,db,with_tray=True,start_in_tray=restart)
+        assert app.tray, "Windows tray unavailable"
+        if not restart:
+            app.go("Publishing")
+            q=app.queue
+            q.tree.selection_set(selected)
+            root.update()
+            due=(int(time.time())//60+1)*60
+            if due-time.time()<8:
+                due+=60
+            q.later.invoke()
+            q.when.delete(0,"end")
+            q.when.insert(0,s.local_time(due))
+            q.secret.insert(0,"synthetic")
+            q.publish.invoke()
+            assert q.session
+            app.hide()
+            print("Testing tray schedule, seconds to deadline:",round(due-time.time()),flush=True)
+        else:
+            due=time.time()+6
+        deadline=time.monotonic()+100
+        while time.monotonic()<deadline:
+            root.update()
+            assert not errors and app.hidden and root.state()=="withdrawn"
+            if restart:
+                assert not calls and not (app.queue and app.queue.session)
+                if time.time()>=due:
+                    break
+            elif q.session is None:
+                break
+            elif time.time()<due:
+                assert not calls
+            time.sleep(0.05)
+        else:
+            raise AssertionError("Schedule test timed out")
+        assert [name for name,_ in calls]==([] if restart else ["upload_image","create_post"])
+        assert db.execute("SELECT batch,state FROM jobs JOIN releases ON id=job ORDER BY batch").fetchall()==[
+            (1,"approved"),(2,"processing")]
+        app.cleanup_tray()
+        app.hidden=False
+        app.close()
+        db.close()
+    print("Restart stayed idle" if restart else "One selected upload and post after deadline",flush=True)
+
+
+def test_zip(native=False):
     archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-Preview-8.zip"
     with tempfile.TemporaryDirectory(prefix="BatchDrop check ") as tmp:
         with zipfile.ZipFile(archive) as z:
@@ -117,10 +231,18 @@ def test_zip():
         env={k:os.environ[k] for k in ("SystemRoot","TEMP","TMP","WINDIR","COMSPEC")}
         env.update(PATH=env["SystemRoot"]+"/System32",LOCALAPPDATA=tmp,
                    TCL_LIBRARY=str(app/"python/tcl/tcl8.6"),TK_LIBRARY=str(app/"python/tcl/tk8.6"))
-        subprocess.run([str(app/"python/python.exe"),"-B",str(Path(__file__).resolve()),"--inside"],
-                       env=env,cwd=app,check=True,timeout=120)
+        (Path(tmp)/"schedule-test.marker").touch()
+        for phase in ("--inside","--scheduled","--restart"):
+            subprocess.run([str(app/"python/python.exe"),"-B",str(Path(__file__).resolve()),phase,
+                            *(["--native-tray"] if native else [])],env=env,cwd=app,check=True,timeout=120)
 
 
 if __name__=="__main__":
     import sys
-    smoke() if sys.argv[1:]==["--inside"] else test_zip()
+    native="--native-tray" in sys.argv
+    if "--inside" in sys.argv:
+        smoke()
+    elif "--scheduled" in sys.argv or "--restart" in sys.argv:
+        schedule_smoke("--restart" in sys.argv,native)
+    else:
+        test_zip(native)

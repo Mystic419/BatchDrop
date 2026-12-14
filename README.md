@@ -10,11 +10,21 @@ Extract the entire **BatchDrop-Windows-x64-Preview-8.zip** into a writable folde
 
 **This build can publish real posts.** Check image order, gallery, text and embedded metadata before approval. Publishing requires a separate confirmation. Dashboard → About shows the version and optional [Ko-fi support page](https://ko-fi.com/mystic419). The browser opens only on request.
 
+### Back up before upgrading or deleting originals
+
+The full Windows app stores its journal at **`%LOCALAPPDATA%\BatchDrop\pilot.sqlite3`** outside the extracted folder. It holds reviews, captions, approvals, receipts, schedules and duplicate protection. It cannot recover the original images. The optional saved key stays in Windows Credential Manager.
+
+1. Let the active upload finish. Pause the queue and wait for the session to end. Wait for Discovery to finish and avoid its scheduled start time. Use **Quit BatchDrop** in the tray. Closing the window can leave the app running.
+2. Paste `%LOCALAPPDATA%\BatchDrop` into File Explorer. Copy that folder, including any SQLite sidecar files, to a dated private backup outside the installation folder. Keep a separate copy on another drive. Keep paths, captions and account history private.
+3. Extract the upgrade into the existing installation. Open BatchDrop and check recent post IDs and approvals before starting a new release. Keep the originals until you have verified each post.
+
+**Restoring an older backup can cause duplicate uploads.** Stop BatchDrop and Discovery first. Preserve the current journal separately. Restore the matching folder as a unit without mixing SQLite files from different dates. Before starting Discovery or publishing, compare recent Civitai posts and drafts with local history, including anything in progress at backup time. An old snapshot may still show a published batch as approved or lack its reservation entirely. Leave uncertain batches out of the selection until reconciled. Prefer the newest intact journal.
+
 ### Developer build and local verification
 
 Use a clean build environment with standard Windows x64 CPython 3.14.2 including Tk. Install the pins in `requirements.txt` and `portable-requirements.txt`. Use Node.js 24.13.0 Windows x64 and a trusted checkout of [Civitai MCP](https://github.com/civitai/civitai-mcp-server/tree/2f2bd7472e83ee20e37687a9c51039034d44fb61) under `civitai-mcp-server`. Reproduce the hoisted dependencies with pnpm 10.28.1 using `pnpm install --frozen-lockfile --node-linker=hoisted` and run `pnpm build` in that checkout. The build verifies the pinned Node, esbuild 0.28.0 and server bundle checksums. Recheck pinned versions and third-party licenses before public release.
 
-Run `python build_portable.py --full` then `python check_portable.py`. The latter executes the trusted ZIP in a temporary directory with an isolated search path and a loopback HTTP mock. It supplies only synthetic image data. No real account is required. This is a private test package.
+Run `python build_portable.py --full` then `python check_portable.py`. The latter executes the trusted ZIP in a temporary directory with an isolated search path and a loopback HTTP mock. It supplies only synthetic image data. The schedule test then uses the bundled interpreter, two synthetic approvals and a mock publisher. It waits for the next local minute, verifies only the selected image was sent, and starts a second process to check that the other approval stays idle. The default test mocks the Windows notification icon. Run `python check_portable.py --native-tray` in a fresh interactive Windows profile with a working notification area for the native tray check. Both modes use a disposable app profile. No real account is required. This is a private test package.
 
 ## Portable caption test for Windows x64
 
