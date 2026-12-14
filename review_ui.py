@@ -42,6 +42,32 @@ def entry(parent):
                     font=("Segoe UI",11),highlightbackground=LINE,highlightcolor=MINT,highlightthickness=1)
 
 
+def archived_batches(data, states):
+    """Derive the Review filter without modifying release history or review snapshots."""
+    archived=set()
+    root=Path(data["root"])
+    try:
+        if not root.is_dir():
+            return archived
+    except OSError:
+        return archived
+    for group in data["groups"]:
+        i=group["id"]
+        if not group["members"] or i not in states or states[i][0] not in gcards.VERIFIED:
+            continue
+        for member in group["members"]:
+            try:
+                Path(data["rows"][member-1]["path"]).lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                pass  # An access problem is not evidence of deletion.
+            break
+        else:
+            archived.add(i)
+    return archived
+
+
 class Window:
     def __init__(self, root, db, number, *, single=False, embedded=False):
         self.root,self.db,self.number = root,db,number
@@ -87,6 +113,11 @@ class Window:
         side=tk.Frame(body,bg=CARD,padx=10,pady=10)
         side.pack(side="left",fill="y")
         label(side,"BATCHES",10,MUTED,True).pack(fill="x",pady=(0,8))
+        self.show_archived=tk.BooleanVar(master=root,value=False)
+        self.archive_toggle=tk.Checkbutton(side,text="Show archived",variable=self.show_archived,
+            command=self.toggle_archive,bg=CARD,fg=INK,activebackground=CARD,activeforeground=MINT,
+            selectcolor=WELL,font=("Segoe UI",10),anchor="w")
+        self.archive_toggle.pack(side="bottom",fill="x",pady=(6,0))
         style=ttk.Style(root)
         style.theme_use("clam")
         style.configure("Treeview",background=CARD,foreground=INK,fieldbackground=CARD,borderwidth=0,
@@ -284,12 +315,23 @@ class Window:
         if self.discard():
             self.reload(self.current)
 
+    def toggle_archive(self):
+        if not self.discard():
+            self.show_archived.set(not self.show_archived.get())
+            return
+        self.reload(self.current)
+
     def sync_gallery(self):
         # Update only locked rows. Never reload over a caption being edited.
         for i,row in s.states(self.db,self.number).items():
             if row[0] not in gcards.ACK or i not in self.states or row==self.states[i]:
                 continue
+            if (row[0] in gcards.VERIFIED)!=(self.states[i][0] in gcards.VERIFIED) and not self.changed():
+                self.reload(self.current)
+                return
             self.states[i]=row
+            if not self.tree.exists(str(i)):
+                continue
             self.tree.set(str(i),"state",row[0])
             self.tree.item(str(i),tags=(row[0],))
             if self.current==i:
@@ -305,15 +347,20 @@ class Window:
         self.slots=s.schedule(self.data["groups"],self.cfg)
         self.states=s.states(self.db,self.number)
         self.entries={g["id"]:(g,target,flags) for g,target,flags in preparation.assess(self.db,self.data)}
+        self.archived=archived_batches(self.data,self.states)
+        self.archive_toggle.configure(text=f"Show archived ({len(self.archived)})")
+        self.visible=[i for i in self.entries if self.show_archived.get() or i not in self.archived]
         self.tree.delete(*self.tree.get_children())
-        for i,(g,target,flags) in self.entries.items():
+        for i in self.visible:
+            g,target,flags=self.entries[i]
             state=self.states[i][0] if i in self.states else (
                 "Check" if flags or g.get("caption",{}).get("stale") else "Review" if "caption" in g else "No text")
-            self.tree.insert("","end",iid=str(i),tags=(state,),values=(i,len(g["members"]),state))
-        total=sum(len(g["members"]) for g in self.data["groups"])
-        batches=len(self.entries)
+            self.tree.insert("","end",iid=str(i),tags=(state,),values=(i,len(g["members"]),
+                             "Archived" if i in self.archived else state))
+        total=sum(len(self.entries[i][0]["members"]) for i in self.visible)
+        batches=len(self.visible)
         self.summary.configure(text=f"{total} image{'s' if total!=1 else ''}   /   "
-                                    f"{batches} batch{'es' if batches!=1 else ''}   /   {len(self.states)} locked")
+                                    f"{batches} batch{'es' if batches!=1 else ''}   /   {sum(i in self.states for i in self.visible)} locked")
         self.current=None
         if self.undo_data and self.data!=self.undo_data[1]:
             self.undo_data=None
@@ -321,16 +368,16 @@ class Window:
             self.undo_button.pack(side="left",padx=10)
         else:
             self.undo_button.pack_forget()
-        if self.entries:
+        if self.visible:
             self.next_button.configure(state="normal")
-            self.display(select if select in self.entries else next(iter(self.entries)))
+            self.display(select if select in self.visible else self.visible[0])
         else:
             self.eligible=False
             self.active=None
             self.clear_strip()
             self.draw()
             self.revert.pack_forget()
-            self.heading.configure(text="No active batches")
+            self.heading.configure(text="All batches archived" if self.archived else "No active batches")
             self.gallery.set("")
             self.gallery.configure(state="disabled",values=())
             for field in (self.model,self.release,self.alert,self.caption):
@@ -403,7 +450,8 @@ class Window:
         locked=i in self.states
         self.show_gallery(g,locked)
         count=len(g["members"])
-        self.heading.configure(text=f"Batch {i}   /   {count} image{'s' if count!=1 else ''}")
+        self.heading.configure(text=f"Batch {i}   /   Archived" if i in self.archived else
+                               f"Batch {i}   /   {count} image{'s' if count!=1 else ''}")
         match=next((v for v in self.data["targets"].values() if (v["model"],v["version"])==target),None)
         self.model.configure(text=(f"{match['name']}  /  {match['label']}\nModel {target[0]}   Version {target[1]}"
                                    if match else "Unresolved model destination"))
@@ -437,7 +485,8 @@ class Window:
                 im=Image.open(io.BytesIO(raw))
                 im.load()
             except Exception:
-                issues.append(f"Image #{member} missing or changed")
+                if i not in self.archived:
+                    issues.append(f"Image #{member} missing or changed")
             else:
                 self.originals[member]=im
                 thumb=im.copy()
@@ -459,6 +508,8 @@ class Window:
             if not locked:
                 tile.bind("<B1-Motion>",self.drag)
                 tile.bind("<ButtonRelease-1>",lambda e,m=member:self.drop(e,m))
+        if i in self.archived:
+            issues.append("Originals removed locally. Open the post in Publishing.")
         self.preview(g["members"][0])
         self.guidance="  •  ".join(filter(None,issues)) or "Check the image, text and destination before approving."
         self.guidance_color=MINT if locked and self.states[i][0] in gcards.VERIFIED else GOLD if any(issues) else MUTED
@@ -507,7 +558,7 @@ class Window:
             return
         edits=self.values() if self.changed() else None
         selected=self.active
-        ids=list(self.entries)
+        ids=list(self.visible)
         index=ids.index(batch)
         try:
             result=s.thumbnail(self.db,self.number,self.data,batch,member,target)
@@ -520,7 +571,8 @@ class Window:
                 self.set_text(edits)
             if selected in self.frames:
                 self.preview(selected)
-            self.notify("Removed from review. Original kept." if target is None else "Upload order saved")
+            self.notify("Batch removed. Original kept." if len(members)==1 and target is None else
+                        "Removed from review. Original kept." if target is None else "Upload order saved")
         except (ValueError,OSError,sqlite3.Error) as exc:
             self.failure("Cannot edit batch",exc)
 
@@ -566,7 +618,7 @@ class Window:
         self.canvas.create_image(w//2,h//2,image=self.photo)
 
     def following(self):
-        ids=list(self.entries)
+        ids=list(self.visible)
         return ids[min(ids.index(self.current)+1,len(ids)-1)]
 
     def next(self):

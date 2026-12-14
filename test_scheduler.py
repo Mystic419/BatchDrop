@@ -294,6 +294,66 @@ class QueueTests(unittest.TestCase):
         win.next()
         self.assertEqual(win.status["text"],"")
 
+    def test_archive_missing_completed_batches(self):
+        import review_ui
+        root=self.window_root()
+        self.setup_images([2,1,1,1,1])
+        for i,state in enumerate(("published","verified by me","processing","approved"),1):
+            job=self.approve(i)
+            with self.db:
+                self.db.execute("UPDATE jobs SET state=? WHERE id=?",(state,job))
+        before=s.snapshot(self.db,1)
+        reservations=self.db.execute("SELECT * FROM assets").fetchall()
+        images=sorted(self.folder.glob("*.png"))
+        original=images[0].read_bytes()
+        for image in images[1:]:
+            image.unlink()
+        win=review_ui.Window(root,self.db,1)
+        self.assertEqual(win.visible,[1,3,4,5])
+        self.assertEqual(win.archived,{2})
+        win.next()
+        self.assertEqual(win.current,3)
+        images[0].unlink()
+        win.refresh()
+        self.assertEqual(win.visible,[3,4,5])
+        win.archive_toggle.invoke()
+        win.display(2)
+        self.assertEqual(win.tree.set("2","state"),"Archived")
+        self.assertEqual(win.approve_button["state"],"disabled")
+        self.assertEqual(win.values()["title"],"2")
+        win.archive_toggle.invoke()
+        self.assertEqual(win.current,3)
+        images[0].write_bytes(original)
+        win.refresh()
+        self.assertEqual(win.visible,[1,3,4,5])
+        self.assertEqual(s.snapshot(self.db,1),before)
+        self.assertEqual(self.db.execute("SELECT * FROM assets").fetchall(),reservations)
+        with patch.object(Path,"lstat",side_effect=PermissionError):
+            self.assertFalse(review_ui.archived_batches(before,win.states))
+        self.assertFalse(review_ui.archived_batches(dict(before,root=str(self.folder/"offline")),win.states))
+
+    def test_archived_only_manual_resume(self):
+        import review_ui
+        root=self.window_root()
+        self.setup_images([1])
+        job=self.approve(1)
+        win=review_ui.Window(root,self.db,1)
+        (self.folder/"image0000.png").unlink()
+        with self.db:
+            self.db.execute("UPDATE jobs SET state='verified by me' WHERE id=?",(job,))
+        win.sync_gallery()
+        root.update()
+        self.assertIsNone(win.current)
+        self.assertEqual(win.next_button["state"],"disabled")
+        win.archive_toggle.invoke()
+        self.assertEqual(win.current,1)
+        win.archive_toggle.invoke()
+        with self.db:
+            self.db.execute("UPDATE jobs SET state='processing' WHERE id=?",(job,))
+        win.sync_gallery()
+        self.assertEqual(win.current,1)
+        self.assertEqual(win.visible,[1])
+
     def test_empty_review_undo(self):
         root=self.window_root()
         import review_ui

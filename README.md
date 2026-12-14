@@ -6,7 +6,7 @@ Windows desktop review and supervised publishing pilot
 
 ## Full portable preview for Windows x64
 
-Extract the entire **BatchDrop-Windows-x64-Preview-7.zip** into a writable folder. Close any other running copy and double-click **Launch BatchDrop.cmd**. The preview includes its own Python, Node.js and bundled Civitai MCP server. Caption models and llama.cpp remain optional downloads in Settings. The full preview shares the source app's current-user journal, scheduled task name and Windows credential. Disable startup and scheduled discovery before moving the folder. Running two copies against the same journal is discouraged.
+Extract the entire **BatchDrop-Windows-x64-Preview-8.zip** into a writable folder. Close any other running copy and double-click **Launch BatchDrop.cmd**. The preview includes its own Python, Node.js and bundled Civitai MCP server. Caption models and llama.cpp remain optional downloads in Settings. The full preview shares the source app's current-user journal, scheduled task name and Windows credential. Disable startup and scheduled discovery before moving the folder. Running two copies against the same journal is discouraged.
 
 **This build can publish real posts.** Check image order, gallery, text and embedded metadata before approval. Publishing requires a separate confirmation. Dashboard → About shows the version and optional [Ko-fi support page](https://ko-fi.com/mystic419). The browser opens only on request.
 
@@ -91,7 +91,8 @@ Open PowerShell in the project folder and run `python batchdrop.py validate 1` f
 
 - **Gallery** defaults to the generating checkpoint. Pick one verified LoRA from the dropdown to send this batch to that gallery instead. The model name, version and IDs below the selector show the destination. The selection saves immediately. Check the destination before approval. Remove an unstarted approval to change it.
 - Drag a thumbnail onto another to move it to that position. The first image is marked **COVER** and goes first in the upload. Clicking alone leaves the order unchanged.
-- **Delete** excludes that image from this review immediately and keeps the original file. Removing the last image removes the batch. **Undo delete** restores the latest removal until the next saved review change or window close.
+- When Review opens or refreshes, completed batches with all originals missing are hidden. **Show archived** reveals them. Restoring any original to its saved path and refreshing returns the batch to the list. The source folder must be accessible. Both **published** and **verified by me** qualify. Publishing history, dashboard totals, captions, schedules and duplicate protection are preserved.
+- **Delete** excludes that image from this review immediately and keeps the original file. Removing the last image removes the unapproved batch and its caption. Discovery still remembers excluded images. **Undo delete** restores the latest removal until the next saved review change or window close.
 - Locked batches allow preview only. You can still reorder or remove images in other batches. Existing release slots stay fixed while approvals remain.
 - Routine notices clear after three seconds. If you have unsaved text, save it or use **Revert** when prompted in the window before leaving the batch.
 
