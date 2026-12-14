@@ -87,6 +87,7 @@ class QueueWindow:
         self.pending=()
         self.timer=self.notice_timer=None
         self.rows={}
+        self.check_times={}
         self.last_session=set()
         self.rendered_session=None
         w=self.win=panel if panel is not None else tk.Toplevel(owner.root)
@@ -157,7 +158,7 @@ class QueueWindow:
         table=tk.Frame(w,bg=WELL)
         table.pack(fill="both",expand=True)
         cols=[("Batch",55),("Group",55),("Local release",147),("Images",58),
-              ("Title",170),("Gallery version",158),("Status",110)]
+              ("Title",170),("Gallery version",158),("Status",110),("Post",106)]
         self.tree=ttk.Treeview(table,columns=[k for k,_ in cols],show="headings",selectmode="extended")
         self.tree.tag_configure("scheduled",foreground=MINT)
         for k,width in cols:
@@ -172,6 +173,10 @@ class QueueWindow:
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.pack(fill="both",expand=True)
         self.tree.bind("<<TreeviewSelect>>",self.selected)
+        self.tree.bind("<Motion>",self.link_cursor)
+        self.tree.bind("<Leave>",lambda _:self.tree.configure(cursor=""))
+        self.tree.bind("<Button-1>",self.follow_link)
+        self.tree.bind("<Double-Button-1>",self.suppress_repeat)
         self.poll()
 
     def switch(self,number):
@@ -224,7 +229,10 @@ class QueueWindow:
             self.tree.move(job,"",index)
             state="scheduled" if self.session and job in self.last_session and p.state=="approved" else p.state
             self.tree.item(job,values=(p.batch,p.wave,s.local_time(p.due),p.count,p.title,
-                            f"{p.kind} / {p.version}",state),tags=(state,))
+                            f"{p.kind} / {p.version}",state,
+                            f"{p.post_id} ↗" if batchdrop.positive(p.post_id) else ""),tags=(state,))
+        monitor=getattr(self.owner,"gallery_monitor",None)
+        self.check_times=monitor.check_times(self.db,self.number) if monitor else {}
         self.rows=rows
         self.rendered_session=self.session
         self.paused=paused
@@ -265,7 +273,8 @@ class QueueWindow:
             elif manual:
                 status=f"Check {manual} in the gallery. Daily checks continue. Do not repost."
             elif sent>verified:
-                status="Waiting for gallery visibility. BatchDrop will check again automatically."
+                status=f"{sent-verified} awaiting gallery verification. "
+                status+=self.check_label(min(self.check_times.values())) if self.check_times else "Check the gallery before retrying."
             elif verified:
                 status="All posts verified in the gallery."
         if self.last_session and not self.session and not paused:
@@ -288,14 +297,46 @@ class QueueWindow:
         for control in (self.review,self.later,self.now):
             control.configure(state="normal" if valid and not self.session and not self.paused else "disabled")
         p=picked[0] if len(picked)==1 else None
-        self.open_link.configure(state="normal" if p and p.post_id else "disabled")
-        self.detail.configure(text=(f"{p.title}   /   {gcards.HELP.get(p.state,p.note or p.state)}" if p else
+        self.open_link.configure(state="normal" if p and batchdrop.positive(p.post_id) else "disabled")
+        timing="  "+self.check_label(self.check_times[p.job]) if p and p.job in self.check_times else ""
+        self.detail.configure(text=(f"{p.title}   /   {gcards.HELP.get(p.state,p.note or p.state)}{timing}" if p else
             "Ctrl or Shift selects multiple rows. Keep BatchDrop open and the computer awake during a session."))
 
-    def open_post(self):
-        p=self.rows[self.tree.selection()[0]]
-        if type(p.post_id) is int and p.post_id>0:
-            webbrowser.open(f"{batchdrop.SITE}/posts/{p.post_id}")
+    @staticmethod
+    def check_label(due):
+        if due<=time.time():
+            return "Gallery check due."
+        return f"Next check around {s.local_time(due)} local."
+
+    def link_at(self,event):
+        if self.tree.identify_region(event.x,event.y)!="cell":
+            return None
+        column=self.tree.identify_column(event.x)
+        if column!="#"+str(len(self.tree["columns"])):
+            return None
+        p=self.rows.get(self.tree.identify_row(event.y))
+        return p if p and batchdrop.positive(p.post_id) else None
+
+    def link_cursor(self,event):
+        self.tree.configure(cursor="hand2" if self.link_at(event) else "")
+
+    def follow_link(self,event):
+        p=self.link_at(event)
+        if p:
+            self.open_post(p)
+            return "break"
+
+    def suppress_repeat(self,event):
+        if self.link_at(event):
+            return "break"
+
+    def open_post(self,p=None):
+        if p is None:
+            selected=self.tree.selection()
+            p=self.rows.get(selected[0]) if len(selected)==1 else None
+        if p and batchdrop.positive(p.post_id):
+            if not webbrowser.open(f"{batchdrop.SITE}/posts/{p.post_id}"):
+                self.notify("Could not open the default browser.")
 
     def select_ready(self):
         scope=self.group.get()

@@ -22,7 +22,7 @@ from review_ui import BG, CARD, GOLD, MINT, MUTED, WELL, INK, LINE, button, entr
 
 PAGES=("Dashboard","Discovery","Review","Publishing","Settings")
 SUPPORT_URL="https://ko-fi.com/mystic419"
-VERSION="0.1.0-preview.5"
+VERSION="0.1.0-preview.6"
 
 
 def inventory(db):
@@ -66,7 +66,7 @@ class Desktop:
             root.withdraw()
         s.schema(db)
         discovery.schema(db)
-        self.gallery=None if batchdrop.CAPTION_TEST else gcards.Monitor(db)
+        self.gallery_monitor=None if batchdrop.CAPTION_TEST else gcards.Monitor(db)
         theme(root)
         root.title("BatchDrop   /   Intelligent Image Publishing")
         root.configure(bg=BG)
@@ -610,8 +610,8 @@ class Desktop:
 
     def poll(self):
         try:
-            if self.gallery:
-                self.gallery.poll(self.db)
+            if self.gallery_monitor:
+                self.gallery_monitor.poll(self.db)
             version=(self.db.total_changes,self.db.execute("PRAGMA data_version").fetchone()[0])
             if version!=self.version:
                 self.refresh()

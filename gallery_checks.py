@@ -50,6 +50,15 @@ class Monitor:
         self.active = False
         self.next_at = 0
 
+    def check_times(self, db, number):
+        """Earliest eligible checks, including a server cooldown shared by galleries."""
+        return dict(db.execute("""SELECT id,
+            max(coalesce(g.due,unixepoch(updated)+120),
+                coalesce((SELECT due FROM gallery_checks WHERE job=''),0))
+            FROM jobs JOIN releases r ON r.job=id LEFT JOIN gallery_checks g ON g.job=id
+            WHERE r.review=? AND state IN ('processing','check gallery')
+            AND receipt IS NOT NULL""",(number,)))
+
     def due(self, db, now):
         rows = db.execute("""SELECT id,receipt,json_extract(plan,'$.modelVersionId'),
                 json_array_length(plan,'$.images') FROM jobs LEFT JOIN gallery_checks ON job=id

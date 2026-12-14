@@ -570,6 +570,48 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.calls,1)
         self.assertEqual(self.posts,[(self.now,1)])
 
+    def test_post_links_and_next_check(self):
+        import review_ui, gallery_checks
+        root=self.window_root()
+        self.setup_images([1,1,1,1])
+        first,second,third,fourth=[self.approve(i) for i in range(1,5)]
+        owner=review_ui.Window(root,self.db,1)
+        owner.gallery_monitor=gallery_checks.Monitor(self.db)
+        with self.db:
+            for job,state,post in [(first,"processing",123),(second,"published",456),
+                                   (fourth,"reconcile","https://example.invalid")]:
+                self.db.execute("UPDATE jobs SET state=?,receipt=? WHERE id=?",
+                    (state,json.dumps(dict(id=post,url="https://example.invalid")),job))
+            self.db.execute("INSERT INTO gallery_checks VALUES(?,?,?,?)",(first,self.now,1,self.now+300))
+            self.db.execute("INSERT INTO gallery_checks VALUES('',0,0,?)",(self.now+600,))
+        owner.show_queue()
+        win=owner.queue_window
+        win.win.geometry("900x540+4000+4000")
+        tree=win.tree
+        tree.selection_set(first)
+        root.update()
+        self.assertIn(s.local_time(self.now+600),win.detail["text"])
+        tree.selection_set(first,third)
+        root.update()
+        self.assertEqual(tree.set(third,"Post"),"")
+        self.assertEqual(tree.set(fourth,"Post"),"")
+        def click(job):
+            x,y,w,h=tree.bbox(job,"Post")
+            tree.event_generate("<Motion>",x=x+w//2,y=y+h//2)
+            tree.event_generate("<Button-1>",x=x+w//2,y=y+h//2)
+            tree.event_generate("<ButtonRelease-1>",x=x+w//2,y=y+h//2)
+            root.update()
+        with patch("queue_ui.webbrowser.open",return_value=True) as browser:
+            for job,post in [(second,456),(first,123)]:
+                click(job)
+                browser.assert_called_once_with(f"{b.SITE}/posts/{post}")
+                browser.reset_mock()
+                self.assertEqual(set(tree.selection()),{first,third})
+            click(third)
+            click(fourth)
+            browser.assert_not_called()
+        win.close()
+
     def test_queue_window_mock_worker(self):
         root=self.window_root()
         import review_ui
