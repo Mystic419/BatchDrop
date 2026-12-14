@@ -1,5 +1,6 @@
 """Supervised desktop publishing for one saved review."""
 import asyncio
+from datetime import datetime, timedelta
 from contextlib import closing
 from dataclasses import dataclass
 import sqlite3
@@ -57,15 +58,20 @@ def checked(db, number, selection):
 
 class Session(threading.Thread):
     """Own the SQLite connection and event loop. Never call Tk from this thread."""
-    def __init__(self, path, number, selection, key):
+    def __init__(self, path, number, selection, key, release=None):
         super().__init__(daemon=False)
         self.path,self.number,self.selection,self.key=path,number,selection,key
+        self.release=release
         self.failed=False
 
     def run(self):
         try:
             with closing(sqlite3.connect(self.path)) as db:
-                allowed=checked(db,self.number,self.selection)
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    allowed=checked(db,self.number,self.selection)
+                    if self.release is not None:
+                        s.retime(db,self.number,allowed,int(time.time()) if self.release=="now" else self.release)
                 asyncio.run(s.run_session(db,batchdrop,allowed,self.key))
         except Exception:
             # SDK exceptions may contain credentials or private metadata.
@@ -117,13 +123,23 @@ class QueueWindow:
         self.select.pack(side="left")
         self.open_link=button(self.actions,"Open post",self.open_post)
         self.open_link.pack(side="left",padx=8)
-        self.review=button(self.actions,"Review selection",self.confirm,True)
+        self.now=button(self.actions,"Publish now",lambda:self.confirm("now"),True)
+        self.now.pack(side="right")
+        self.later=button(self.actions,"Schedule selected",lambda:self.confirm("later"))
+        self.later.pack(side="right",padx=8)
+        self.review=button(self.actions,"Use queue times",self.confirm)
         self.review.pack(side="right")
-        self.total=label(self.actions,"",10,MUTED)
-        self.total.pack(side="right",padx=10)
+        self.total=label(bottom,"",10,MUTED)
+        self.total.pack(before=self.actions,fill="x",pady=(0,5))
         self.form=tk.Frame(bottom,bg=CARD)
         self.warning=label(self.form,"",10,GOLD,True,wraplength=810)
         self.warning.pack(fill="x",pady=(0,6))
+        self.mode="queue"
+        self.timing=tk.Frame(self.form,bg=CARD)
+        label(self.timing,"First release (local)   YYYY-MM-DD HH:MM").pack(side="left")
+        self.when=entry(self.timing)
+        self.when.configure(width=20)
+        self.when.pack(side="left",padx=10,ipady=4)
         self.use_saved=tk.BooleanVar(master=w,value=False)
         self.saved_choice=tk.Checkbutton(self.form,text="Use saved key",variable=self.use_saved,
                             command=self.key_mode,bg=CARD,fg=INK,selectcolor=WELL,
@@ -181,7 +197,8 @@ class QueueWindow:
                 self.refresh()
         except sqlite3.Error:
             self.status.configure(text="Queue unavailable. Waiting for local storage.",fg=GOLD)
-            self.review.configure(state="disabled")
+            for control in (self.review,self.later,self.now):
+                control.configure(state="disabled")
         self.timer=self.win.after(1000,self.poll)
 
     def refresh(self):
@@ -230,11 +247,13 @@ class QueueWindow:
             status=f"Batch {active.batch}   /   {active.state}"
         elif waiting:
             p=waiting[0]
-            when=max(p.due,p.retry,until)
+            floor=s.group_floor(self.db,self.number,p.wave,s.settings(self.db,self.number)["interval"]*60)
+            when=max(p.due,p.retry,until,floor)
             seconds=max(0,int(when-time.time()))
             countdown=f"{seconds//3600}h {(seconds//60)%60:02}m" if seconds>=3600 else f"{seconds//60}m {seconds%60:02}s"
             timing=f"{s.local_time(when)} local ({countdown})" if seconds else "due now"
-            status=f"{'Running' if self.session else 'Stopped'}   /   Next eligible batch {p.batch}   /   {timing}"
+            status=(f"Running   /   Next eligible batch {p.batch}   /   {timing}" if self.session else
+                    "Stopped. Select approved batches, choose a release option and confirm to start.")
         elif self.session:
             status="Finishing session"
         elif not rows:
@@ -266,7 +285,8 @@ class QueueWindow:
         images=sum(p.count for p in picked)
         self.total.configure(text=f"{len(picked)} post{'s' if len(picked)!=1 else ''}   /   {images} image{'s' if images!=1 else ''} selected")
         valid=picked and all(p.state in READY for p in picked)
-        self.review.configure(state="normal" if valid and not self.session and not self.paused else "disabled")
+        for control in (self.review,self.later,self.now):
+            control.configure(state="normal" if valid and not self.session and not self.paused else "disabled")
         p=picked[0] if len(picked)==1 else None
         self.open_link.configure(state="normal" if p and p.post_id else "disabled")
         self.detail.configure(text=(f"{p.title}   /   {gcards.HELP.get(p.state,p.note or p.state)}" if p else
@@ -293,22 +313,41 @@ class QueueWindow:
         except sqlite3.Error:
             messagebox.showerror("Queue control failed","Check the queue before continuing.",parent=self.win)
 
-    def confirm(self):
+    def confirm(self,mode="queue"):
         picked=tuple(self.rows[j] for j in self.tree.selection())
         try:
             checked(self.db,self.number,picked)
         except ValueError as exc:
             self.notify(str(exc))
             return
+        self.mode=mode
         self.pending=picked
         self.actions.pack_forget()
         self.notify()
         self.form.pack(fill="x")
         self.tree.configure(selectmode="none")
         first=s.local_time(min(p.due for p in picked))
+        cfg=s.settings(self.db,self.number)
+        timing=f"First release {first} local. Overdue posts may start immediately."
+        self.publish.configure(text="Start public release")
+        if mode=="later":
+            hour,minute=map(int,s.defaults(self.db)["at"].split(":"))
+            now=datetime.now()
+            target=now.replace(hour=hour,minute=minute,second=0,microsecond=0)
+            if target<=now:
+                target+=timedelta(days=1)
+            self.when.delete(0,"end")
+            self.when.insert(0,target.strftime("%Y-%m-%d %H:%M"))
+            self.timing.pack(before=self.saved_choice,fill="x",pady=(0,6))
+            self.publish.configure(text="Start scheduled release")
+            timing="Replace selected times only. Keep BatchDrop running and the computer awake."
+        elif mode=="now":
+            timing="Replace selected times and start as soon as limits allow."
+            self.publish.configure(text="Confirm publish now")
         self.warning.configure(text=f"Publish {len(picked)} post{'s' if len(picked)!=1 else ''} ({sum(p.count for p in picked)} originals with metadata) "
-            f"from review {self.number} to Civitai. First release {first} local. Overdue posts may start immediately.")
-        self.secret.focus_set()
+            f"from review {self.number} to Civitai. {timing} "
+            f"Groups {cfg['interval']} min apart. Pause {cfg['pause']}s every {cfg['cycle']} posts. Account limits apply.")
+        (self.when if mode=="later" else self.secret).focus_set()
 
     def key_mode(self):
         self.secret.configure(state="normal")
@@ -320,6 +359,8 @@ class QueueWindow:
 
     def cancel(self):
         self.pending=()
+        self.timing.pack_forget()
+        self.mode="queue"
         self.use_saved.set(False)
         self.secret.configure(state="normal")
         self.secret.delete(0,"end")
@@ -328,6 +369,15 @@ class QueueWindow:
         self.tree.configure(selectmode="extended")
 
     def start(self):
+        release="now" if self.mode=="now" else None
+        if self.mode=="later":
+            try:
+                release=s.parse_local(self.when.get().strip())
+                if release<=time.time():
+                    raise ValueError
+            except (ValueError,OverflowError,OSError):
+                self.notify("Enter a future, unambiguous local time in YYYY-MM-DD HH:MM format.")
+                return
         try:
             key=api_settings.credential("read") if self.use_saved.get() else self.secret.get().strip()
         except api_settings.KeyUnavailable:
@@ -343,7 +393,7 @@ class QueueWindow:
             path=self.db.execute("PRAGMA database_list").fetchone()[2]
             if not path:
                 raise ValueError("Publishing requires a saved local database.")
-            worker=Session(path,self.number,self.pending,key)
+            worker=Session(path,self.number,self.pending,key,release)
             worker.start()
             self.session=worker
             self.last_session=allowed

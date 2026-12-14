@@ -491,6 +491,85 @@ class QueueTests(unittest.TestCase):
         controls()["Close"].invoke()
         owner.notify()
 
+    def test_publish_now_limits_and_scope(self):
+        self.cfg.update(start=self.now+86400,cycle=1)
+        self.setup_images([2,2,2])
+        first,second,other=[self.approve(i) for i in (1,2,3)]
+        self.allowed.remove(other)
+        original=s.states(self.db,1)[3]
+        s.mark(self.db,first,"deferred","Wait",self.now+600,1)
+        with self.db:
+            s.retime(self.db,1,self.allowed,self.now)
+        self.assertEqual(self.step(),600)
+        self.assertEqual(self.transfers,0)
+        self.now+=600
+        self.step()
+        self.assertEqual(self.posts,[(self.now,1)])
+        self.reopen()
+        with self.db:
+            s.retime(self.db,1,{second},self.now)
+        self.assertEqual(self.step(),900)
+        self.now+=900
+        self.step()
+        self.assertEqual(self.posts[-1],(self.now,2))
+        self.assertEqual(s.states(self.db,1)[3],original)
+
+    def test_selected_times_and_cancel(self):
+        import review_ui
+        root=self.window_root()
+        self.setup_images([1,1])
+        one,two=self.approve(1),self.approve(2)
+        owner=review_ui.Window(root,self.db,1)
+        owner.show_queue()
+        win=owner.queue_window
+        win.tree.selection_set(one)
+        root.update()
+        win.now.invoke()
+        self.assertEqual(win.mode,"now")
+        self.assertIsNone(win.session)
+        win.cancel()
+        win.later.invoke()
+        root.update()
+        self.assertTrue(win.when.winfo_ismapped())
+        win.secret.insert(0,"synthetic")
+        win.when.delete(0,"end")
+        win.when.insert(0,s.local_time(self.now-120))
+        win.start()
+        self.assertIsNone(win.session)
+        self.assertEqual(s.states(self.db,1)[1][1],self.now)
+        future=s.local_time(self.now+3600)
+        win.when.delete(0,"end")
+        win.when.insert(0,future)
+        async def runner(db,api,allowed,key):
+            self.seen=allowed
+        with patch.object(s,"run_session",runner):
+            win.start()
+            if win.session:
+                win.session.join(5)
+            win.refresh()
+        self.assertEqual(self.seen,{one})
+        self.assertEqual(win.rows[one].due,s.parse_local(future))
+        self.assertEqual(win.rows[two].due,self.now)
+        win.close()
+
+    def test_publish_now_worker_pauses_and_checks_quota(self):
+        import queue_ui
+        self.cfg.update(start=self.now+86400,cycle=1)
+        self.setup_images([1,1])
+        self.approve(1)
+        self.approve(2)
+        rows=tuple(queue_ui.posts(self.db,1).values())
+        worker=queue_ui.Session(self.folder/"test.db",1,rows,"synthetic","now")
+        async def runner(db,api,allowed,key):
+            self.waits=[await s.tick(db,allowed,b,self.fetch,self.send,lambda:self.now) for _ in range(2)]
+        with patch.object(s,"run_session",runner):
+            worker.start()
+            worker.join(5)
+        self.assertFalse(worker.failed)
+        self.assertEqual(self.waits,[0,120])
+        self.assertEqual(self.calls,1)
+        self.assertEqual(self.posts,[(self.now,1)])
+
     def test_queue_window_mock_worker(self):
         root=self.window_root()
         import review_ui

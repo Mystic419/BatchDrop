@@ -23,6 +23,8 @@ def schema(db):
         job TEXT PRIMARY KEY, review INTEGER, batch INTEGER, position INTEGER, wave INTEGER,
         due INTEGER, retry INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0,
         note TEXT DEFAULT '', approved INTEGER, UNIQUE(review,batch))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS group_clock(
+        review INTEGER PRIMARY KEY, wave INTEGER, started INTEGER)""")
     db.execute("""CREATE TABLE IF NOT EXISTS pacing(
         id INTEGER PRIMARY KEY, until_at INTEGER DEFAULT 0, sent INTEGER DEFAULT 0,
         paused INTEGER DEFAULT 0, remaining INTEGER, checked INTEGER)""")
@@ -260,11 +262,41 @@ def mark(db,job,state,note,until=0,attempts=0):
                 db.execute("UPDATE pacing SET until_at=max(until_at,?) WHERE id=1",(until,))
 
 
-def shift(db,number,due,delay):
+def group_floor(db, number, wave, interval):
+    last = db.execute("SELECT wave,started FROM group_clock WHERE review=?", (number,)).fetchone()
+    return last[1]+interval if last and last[0]!=wave else 0
+
+
+def retime(db, number, allowed, start):
+    """Inside the selection check transaction. Keep whole groups and all retry gates."""
+    cfg = settings(db,number)
+    validate(cfg)
+    interval = cfg["interval"]*60
+    rows = [(job,wave,retry) for job,wave,retry in db.execute(
+        """SELECT job,wave,retry FROM releases JOIN jobs ON id=job
+           WHERE review=? AND state IN ('approved','deferred') ORDER BY wave,position""",
+        (number,)) if job in allowed]
+    if not rows or len(rows)!=len(allowed):
+        raise ValueError("Queue changed. Review the selection again.")
+    until,paused = db.execute("SELECT until_at,paused FROM pacing WHERE id=1").fetchone()
+    if paused:
+        raise ValueError("Publishing is paused.")
+    due = max(start,until,group_floor(db,number,rows[0][1],interval))
+    waves = {}
+    for job,wave,retry in rows:
+        waves[wave] = max(waves.get(wave,0),retry)
+    for wave,retry in waves.items():
+        waves[wave] = max(due,retry)
+        due = waves[wave]+interval
+    db.executemany("UPDATE releases SET due=? WHERE job=?",
+                   [(waves[wave],job) for job,wave,_ in rows])
+
+
+def shift(db,number,due,delay,allowed):
     with db:
-        db.execute("""UPDATE releases SET due=due+? WHERE review=? AND due>=?
+        db.executemany("""UPDATE releases SET due=due+? WHERE job=? AND review=? AND due>=?
             AND job IN (SELECT id FROM jobs WHERE state IN ('approved','deferred'))""",
-            (delay,number,due))
+            ((delay,job,number,due) for job in allowed))
 
 
 def head(db, allowed):
@@ -288,7 +320,9 @@ async def tick(db, allowed, api, fetch, send, clock=time.time):
     until,paused = db.execute("SELECT until_at,paused FROM pacing WHERE id=1").fetchone()
     if paused:
         return None
-    wait = max(due,retry,until)-now
+    wave = db.execute("SELECT wave FROM releases WHERE job=?", (job,)).fetchone()[0]
+    floor = group_floor(db,number,wave,settings(db,number)["interval"]*60)
+    wait = max(due,retry,until,floor)-now
     if wait > 0:
         return wait
     cfg = settings(db,number)
@@ -298,7 +332,7 @@ async def tick(db, allowed, api, fetch, send, clock=time.time):
             mark(db,job,"held","Missed release. Review again.")
             return 0
         if cfg["missed"]=="reschedule":
-            shift(db,number,due,now-due)
+            shift(db,number,due,now-due,allowed)
     plan = json.loads(raw)
     print(f"Review {number}, batch {batch}",flush=True)
     try:
@@ -388,6 +422,12 @@ def claim(db, job, plan):
     hashes = {r[0] for r in db.execute("SELECT hash FROM assets WHERE job=? AND remote IS NULL",(job,))}
     if not hashes or hashes != {i["sha256"] for i in plan["images"]}:
         raise ValueError("Reservation mismatch.")
+    number,wave = db.execute("SELECT review,wave FROM releases WHERE job=?", (job,)).fetchone()
+    if group_floor(db,number,wave,settings(db,number)["interval"]*60)>now:
+        raise ValueError("Group interval still active.")
+    db.execute("""INSERT INTO group_clock VALUES(?,?,?) ON CONFLICT(review)
+        DO UPDATE SET wave=excluded.wave,started=excluded.started WHERE wave!=excluded.wave""",
+        (number,wave,math.ceil(now)))
     db.execute("UPDATE jobs SET state='uploading',updated=CURRENT_TIMESTAMP WHERE id=?",(job,))
     db.execute("UPDATE releases SET note='',retry=0 WHERE job=?",(job,))
 

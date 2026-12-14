@@ -606,7 +606,7 @@ class Window:
         pop.grab_set()
         label(pop,"Release schedule",16,INK,True).pack(fill="x")
         locked=bool(self.states)
-        label(pop,"Schedule locked. Remove unstarted approvals to edit." if locked else
+        label(pop,"Use Publishing to change the release time for approved batches." if locked else
               "All active batches shown. Only approved posts can run.",10,GOLD if locked else MUTED).pack(fill="x",pady=6)
         fields={}
         for k,title in (("start","First local release  (YYYY-MM-DD HH:MM)"),("target","Images per group"),
