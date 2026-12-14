@@ -110,6 +110,68 @@ class QueueTests(unittest.TestCase):
         self.step()
         self.assertEqual(self.posts,[(self.now,2)])
 
+    def test_partial_upload_isolated_by_user(self):
+        import review_ui,queue_ui
+        root=self.window_root()
+        self.setup_images([3,1])
+        failed,ready=self.approve(1),self.approve(2)
+        async def interrupted(name,args):
+            if self.transfers==1:
+                raise TimeoutError()
+            return await self.send(name,args)
+        self.assertIsNone(self.step(send=interrupted))
+        self.assertFalse(self.posts)
+        self.reopen()
+        self.assertEqual(s.partial_upload(self.db,failed),(1,3))
+        assets=self.db.execute("SELECT * FROM assets WHERE job=?",(failed,)).fetchall()
+        owner=review_ui.Window(root,self.db,1)
+        owner.show_queue()
+        win=owner.queue_window
+        with self.assertRaisesRegex(ValueError,"Set aside"):
+            queue_ui.checked(self.db,1,[win.rows[ready]])
+        win.tree.selection_set(failed)
+        root.update()
+        self.assertEqual(win.verify["text"],"Set aside")
+        win.verify.invoke()
+        root.update()
+        self.assertEqual(win.rows[failed].state,"set aside")
+        self.assertFalse(win.session)
+        self.assertEqual(self.transfers,1)
+        self.assertEqual(self.db.execute("SELECT * FROM assets WHERE job=?",(failed,)).fetchall(),assets)
+        with self.assertRaises(ValueError):
+            s.unapprove(self.db,1,1)
+        win.select_ready()
+        self.assertEqual(win.tree.selection(),(ready,))
+        self.allowed=queue_ui.checked(self.db,1,[win.rows[ready]])
+        win.close()
+        self.reopen()
+        self.assertEqual(self.step(),900)
+        self.now+=900
+        self.step()
+        self.assertEqual(self.posts,[(self.now,2)])
+        self.assertIsNone(self.step())
+        self.assertEqual(self.transfers,2)
+
+    def test_set_aside_rejects_inconsistent_or_active_jobs(self):
+        self.setup_images([3])
+        job=self.approve(1)
+        for state in ("approved","uploading","creating","reconcile","published"):
+            with self.db:
+                self.db.execute("UPDATE jobs SET state=?",(state,))
+            with self.assertRaises(ValueError):
+                s.set_aside(self.db,job,1,1)
+        with self.db:
+            self.db.execute("UPDATE jobs SET state='uncertain',receipt='{}'")
+        self.assertIsNone(s.partial_upload(self.db,job))
+        with self.db:
+            self.db.execute("UPDATE jobs SET receipt=NULL")
+            self.db.execute("UPDATE assets SET remote=? WHERE hash=?",
+                            (str(uuid.uuid4()),self.data["rows"][2]["sha256"]))
+        self.assertIsNone(s.partial_upload(self.db,job))
+        with self.db:
+            self.db.execute("DELETE FROM assets")
+        self.assertIsNone(s.partial_upload(self.db,job))
+
     def test_uncertain_does_not_replay(self):
         self.setup_images([2,1])
         self.approve(1)
@@ -123,6 +185,8 @@ class QueueTests(unittest.TestCase):
         self.assertIsNone(self.step())
         self.assertEqual(self.transfers,2)
         self.assertEqual(s.states(self.db,1)[1][0],"uncertain")
+        with self.assertRaises(ValueError):
+            s.set_aside(self.db,next(iter(s.queue(self.db)))[7],1,1)
         with self.assertRaises(ValueError):
             s.unapprove(self.db,1,1)
 

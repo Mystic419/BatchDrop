@@ -6,7 +6,7 @@ Windows desktop review and supervised publishing pilot
 
 ## Full portable preview for Windows x64
 
-Extract the entire **BatchDrop-Windows-x64-Preview-8.zip** into a writable folder. Close any other running copy and double-click **Launch BatchDrop.cmd**. The preview includes its own Python, Node.js and bundled Civitai MCP server. Caption models and llama.cpp remain optional downloads in Settings. The full preview shares the source app's current-user journal, scheduled task name and Windows credential. Disable startup and scheduled discovery before moving the folder. Running two copies against the same journal is discouraged.
+Extract the entire **BatchDrop-Windows-x64-Preview-9.zip** into a writable folder. Close any other running copy and double-click **Launch BatchDrop.cmd**. The preview includes its own Python, Node.js and bundled Civitai MCP server. Caption models and llama.cpp remain optional downloads in Settings. The full preview shares the source app's current-user journal, scheduled task name and Windows credential. Disable startup and scheduled discovery before moving the folder. Running two copies against the same journal is discouraged.
 
 **This build can publish real posts.** Check image order, gallery, text and embedded metadata before approval. Publishing requires a separate confirmation. Dashboard → About shows the version and optional [Ko-fi support page](https://ko-fi.com/mystic419). The browser opens only on request.
 
@@ -122,6 +122,12 @@ Under **Release schedule**, the afternoon preset previews the next 3 PM local re
 5. Click the number in the **Post** column beside **Status** to open that post in your browser without changing the selection. You can also select one row and use **Open post**. Select a processing row to see its next gallery check time in the desktop. Processing indicates a receipt. While the desktop is open (including in the tray), BatchDrop checks the public version feed after about two minutes, then backs off from five minutes to six hours. Published means all receipt image IDs matched the post in that gallery. After 24 hours of inconclusive checks, Check gallery suggests manual inspection while daily checks continue. Classification delays, filtering and the 100 most recent results per feed can prevent confirmation. Never resend solely because a check was inconclusive. Checks use public reads without your key, retain reservations and resume after restart. For uncertainty or interrupted transfers, inspect history and the account before retrying. Selecting a held row shows its reason.
 
 6. If you have checked every image on the post yourself, select that one **processing** or **check gallery** row and click **Mark as verified**. **Verified by me** records your confirmation locally and stops future checks for that post. It does not establish automatic model gallery placement. **Resume checks** restores the previous state and retry schedule. Both actions preserve the original receipt and duplicate protection and send nothing to Civitai.
+
+### Recover from an interrupted image upload
+
+In **Publishing**, select the **uncertain** batch alone. **Set aside** appears only when the stored image reservations are intact and the upload stopped before post creation. This preserves all image hashes and partial upload references, and excludes the batch from future sessions. No files are sent or deleted. Choose **Select ready**, check the remaining batches, then choose and confirm a release option. Account limits, retry times and pauses still apply. Review interrupted images separately and keep the originals.
+
+If all upload references were saved or a post might exist, publishing remains blocked. Check the signed-in account and history before taking further action. Do not restore an old journal to bypass this check.
 
 The single command retains its separate terminal confirmation. Tray operation is available in the desktop only.
 

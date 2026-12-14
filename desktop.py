@@ -22,7 +22,7 @@ from review_ui import BG, CARD, GOLD, MINT, MUTED, WELL, INK, LINE, button, entr
 
 PAGES=("Dashboard","Discovery","Review","Publishing","Settings")
 SUPPORT_URL="https://ko-fi.com/mystic419"
-VERSION="0.1.0-preview.8"
+VERSION="0.1.0-preview.9"
 
 
 def inventory(db):
@@ -569,7 +569,7 @@ class Desktop:
         self.until,paused,left,checked=self.db.execute("SELECT until_at,paused,remaining,checked FROM pacing WHERE id=1").fetchone()
         rows=self.db.execute("SELECT review,batch,due,state,retry FROM releases JOIN jobs ON id=job ORDER BY due,review,position").fetchall()
         pending=[r for r in rows if r[3] in queue_ui.READY]
-        held=sum(r[3] in ("held","uncertain","reconcile") for r in rows)
+        held=sum(r[3] in ("held","uncertain","reconcile","set aside") for r in rows)
         waiting=sum(total-locked for _,_,total,_,locked in self.items.values())
         for i,value in enumerate((waiting,len(pending),held,left if checked else "—")):
             self.cards[i].configure(text=str(value),fg=GOLD if i==2 and held else MINT)
@@ -581,7 +581,7 @@ class Desktop:
                     and (recent["review"] or recent["counts"] or recent["warning"])):
                 self.tray.notify("BatchDrop / Discovery",recent["title"]+". "+recent["counts"],recent["warning"])
             if held>self.held_count:
-                self.tray.notify("BatchDrop / Publishing","Check the queue before retrying any posts.",True)
+                self.tray.notify("BatchDrop / Publishing","Check the queue. Do not retry uncertain posts.",True)
         self.scan_event=event
         self.ready_count,self.held_count=len(pending),held
         self.next_due=max(pending[0][2],pending[0][4],self.until) if pending else None

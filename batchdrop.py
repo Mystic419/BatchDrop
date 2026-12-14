@@ -339,6 +339,10 @@ async def submit(db, plan, publish, call, remaining, approved=False, reserved=No
     except Exception:
         with db:
             db.execute("UPDATE jobs SET state='uncertain',updated=CURRENT_TIMESTAMP WHERE id=?", (job,))
+            if reserved:
+                note=(f"Upload interrupted. {len(images)}/{len(blobs)} confirmed. No post requested."
+                      if len(images)<len(blobs) else "Post creation unconfirmed. Check Civitai. Do not retry.")
+                db.execute("UPDATE releases SET note=? WHERE job=?",(note,job))
         raise Stop("Outcome uncertain. Check history and Civitai. Do not retry.") from None
 
 

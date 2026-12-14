@@ -48,8 +48,13 @@ def posts(db, number):
 def checked(db, number, selection):
     if db.execute("SELECT paused FROM pacing WHERE id=1").fetchone()[0]:
         raise ValueError("Clear the queue pause before starting.")
-    if db.execute("SELECT 1 FROM releases JOIN jobs ON job=id WHERE state IN (?,?,?,?)",BUSY).fetchone():
-        raise ValueError("Check active or interrupted posts before starting.")
+    blocker=db.execute("""SELECT review,batch,job FROM releases JOIN jobs ON job=id
+        WHERE state IN (?,?,?,?) ORDER BY review,batch LIMIT 1""",BUSY).fetchone()
+    if blocker:
+        review,batch,job=blocker
+        if s.partial_upload(db,job):
+            raise ValueError(f"Select review {review}, batch {batch} alone and click Set aside to continue.")
+        raise ValueError(f"Check review {review}, batch {batch}. Active or uncertain post. Do not retry.")
     current=posts(db,number)
     if not selection or any(p.state not in READY or current.get(p.job)!=p for p in selection):
         raise ValueError("Queue changed. Select ready batches again.")
@@ -168,7 +173,7 @@ class QueueWindow:
         for k,width in cols:
             self.tree.heading(k,text=k)
             self.tree.column(k,width=width,stretch=k=="Title",anchor="w" if k=="Title" else "center")
-        for state in ("held","uncertain","reconcile","deferred"):
+        for state in ("held","uncertain","reconcile","deferred","set aside"):
             self.tree.tag_configure(state,foreground=GOLD)
         self.tree.tag_configure("published",foreground=MINT)
         self.tree.tag_configure(gcards.MANUAL,foreground=MINT)
@@ -249,13 +254,19 @@ class QueueWindow:
         verified=sum(p.state in gcards.VERIFIED for p in rows.values())
         by_user=sum(p.state==gcards.MANUAL for p in rows.values())
         manual=sum(p.state=="check gallery" for p in rows.values())
-        held=sum(p.state in ("held","uncertain","reconcile") for p in rows.values())
+        held=sum(p.state in ("held","uncertain","reconcile","set aside") for p in rows.values())
         self.summary.configure(text=f"{len(ready)} ready or deferred    /    {sum(p.count for p in ready)} images    /    "
                                f"{sent} acknowledged    /    {held} need attention")
         self.progress.configure(maximum=max(1,len(rows)),value=sent)
         active=next((p for p in rows.values() if p.state in ("uploading","creating")),None)
         waiting=[p for p in ready if not self.session or p.job in self.last_session]
-        if paused:
+        blocked=next((p for p in rows.values() if p.state=="uncertain"),None)
+        if blocked and not self.session:
+            if s.partial_upload(self.db,blocked.job):
+                status=f"Upload interrupted. Select batch {blocked.batch} alone and click Set aside to continue with other batches."
+            else:
+                status=f"Batch {blocked.batch} may have posted. Check history and Civitai. Do not retry."
+        elif paused:
             status="All queues paused after the current post. Clearing the pause requires a separate start."
         elif active:
             status=f"Batch {active.batch}   /   {active.state}"
@@ -275,7 +286,7 @@ class QueueWindow:
         else:
             status="No pending releases."
             if held:
-                status="Stopped. Check held or interrupted posts."
+                status="Stopped. Check batches needing attention."
             elif manual:
                 status=f"Check {manual} in the gallery. Daily checks continue. Do not repost."
             elif sent>verified:
@@ -304,6 +315,16 @@ class QueueWindow:
             control.configure(state="normal" if valid and not self.session and not self.paused else "disabled")
         p=picked[0] if len(picked)==1 else None
         self.open_link.configure(state="normal" if p and batchdrop.positive(p.post_id) else "disabled")
+        self.isolate_target=None
+        if p and p.state=="uncertain":
+            progress=s.partial_upload(self.db,p.job)
+            if progress:
+                self.verify_target=None
+                self.isolate_target=p
+                self.verify.configure(text="Set aside",state="disabled" if self.session or self.pending else "normal")
+                self.detail.configure(text=f"Batch {p.batch}   /   {progress[0]} of {progress[1]} uploads confirmed. "
+                    "Set aside keeps all images reserved and lets other batches continue. No automatic retry.")
+                return
         can_verify=(p and batchdrop.positive(p.post_id) and p.state in (*gcards.PENDING,gcards.MANUAL))
         self.verify.configure(text="Resume checks" if p and p.state==gcards.MANUAL else "Mark as verified",
                               state="normal" if can_verify else "disabled")
@@ -313,6 +334,20 @@ class QueueWindow:
             "Ctrl or Shift selects multiple rows. Keep BatchDrop open and the computer awake during a session."))
 
     def toggle_verified(self):
+        if self.isolate_target:
+            p=self.isolate_target
+            if self.session or self.pending or self.tree.selection()!=(p.job,):
+                return
+            try:
+                s.set_aside(self.db,p.job,self.number,p.batch)
+                self.tree.selection_remove(p.job)
+                self.notify(f"Batch {p.batch} set aside. Select ready to continue.")
+            except ValueError as exc:
+                self.notify(str(exc))
+            except sqlite3.Error:
+                messagebox.showerror("Cannot set aside","Check local storage. No release started.",parent=self.win)
+            self.refresh()
+            return
         p=self.verify_target
         if not p or self.tree.selection()!=(p.job,):
             return

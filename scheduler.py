@@ -209,6 +209,44 @@ def unapprove(db,number,batch):
         update(db,number,data)
 
 
+def partial_upload(db,job):
+    """Only an intact prefix of upload tokens proves the create step was not reached."""
+    row=db.execute("""SELECT plan FROM jobs JOIN releases ON id=job
+        WHERE id=? AND state='uncertain' AND receipt IS NULL""",(job,)).fetchone()
+    if not row:
+        return None
+    try:
+        plan=json.loads(row[0])
+        hashes=[item["sha256"] for item in plan["images"]]
+        tokens=dict(db.execute("SELECT hash,remote FROM assets WHERE job=?",(job,)))
+        if (plan.get("publish") is not True or not hashes or len(hashes)!=len(tokens)
+                or set(hashes)!=set(tokens)):
+            return None
+        count=sum(token is not None for token in tokens.values())
+        if count>=len(hashes) or any(tokens[h] is not None for h in hashes[count:]):
+            return None
+        for h in hashes[:count]:
+            uuid.UUID(tokens[h])
+        return count,len(hashes)
+    except (ValueError,KeyError,TypeError,AttributeError):
+        return None
+
+
+def set_aside(db,job,review,batch):
+    """Stop blocking other approvals without releasing or replaying any asset."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        progress=partial_upload(db,job)
+        if not progress or not db.execute(
+            "SELECT 1 FROM releases WHERE job=? AND review=? AND batch=?",
+            (job,review,batch)).fetchone():
+            raise ValueError("Cannot isolate this batch. Check history and Civitai before retrying.")
+        count,total=progress
+        db.execute("UPDATE jobs SET state='set aside' WHERE id=?",(job,))
+        db.execute("""UPDATE releases SET note=? WHERE job=?""",
+                   (f"Upload interrupted. {count}/{total} confirmed. No post requested. Images reserved.",job))
+
+
 def queue(db):
     return db.execute("""SELECT review,batch,wave,due,state,retry,note,job,plan
         FROM releases JOIN jobs ON job=id ORDER BY due,review,position""").fetchall()
