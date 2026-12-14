@@ -52,6 +52,53 @@ class GalleryTests(unittest.TestCase):
             self.assertEqual(self.state(),state)
         self.assertEqual(self.db.execute("SELECT count(*) FROM manual_checks").fetchone()[0],0)
 
+    def test_mixed_ratings_across_pages(self):
+        calls=[]
+        def feed(route):
+            calls.append(route)
+            self.assertTrue(route.startswith("images?modelVersionId=42&sort=Newest&limit=100&nsfw=X"))
+            if len(calls)==1:
+                return dict(items=[dict(postId=3,id=17,nsfwLevel="Soft")],
+                            metadata=dict(nextPage="https://example.invalid",nextCursor="feed:123&other=2"))
+            self.assertTrue(route.endswith("&cursor=feed%3A123%26other%3D2"))
+            return dict(items=[dict(postId=3,id=18)],metadata=dict(nextCursor="more"))
+        self.assertEqual(g.recheck(self.db,feed),1)
+        self.assertEqual(len(calls),2)
+        self.assertEqual(self.state(),"published")
+        self.assertEqual(g.recheck(self.db,feed),0)
+        self.assertEqual(len(calls),2)
+
+    def test_cursor_cycle_and_incomplete_match_keep_timing(self):
+        calls=[]
+        def feed(route):
+            calls.append(route)
+            return dict(items=[dict(postId=3,id=17),dict(postId=4,id=18)],metadata=dict(nextCursor="loop"))
+        self.monitor.record(self.db,self.rows,set(),0,self.now)
+        original=self.db.execute("SELECT * FROM gallery_checks").fetchall()
+        self.assertEqual(g.recheck(self.db,feed),0)
+        self.assertEqual(len(calls),4)
+        self.assertEqual(self.db.execute("SELECT * FROM gallery_checks").fetchall(),original)
+        self.assertEqual(self.state(),"processing")
+
+    def test_recheck_ignores_manual_change_during_fetch(self):
+        g.scheduler.schema(self.db)
+        def feed(route):
+            g.set_manual(self.db,"a",3,"processing")
+            return dict(items=[dict(postId=3,id=i) for i in (17,18)])
+        self.assertEqual(g.recheck(self.db,feed),0)
+        self.assertEqual(self.state(),g.MANUAL)
+
+    def test_recheck_respects_global_cooldown(self):
+        error=batchdrop.Stop("slow")
+        error.retry_after="600"
+        with patch.object(g.time,"time",return_value=self.now):
+            with patch.object(batchdrop,"read",side_effect=error) as fetch:
+                g.recheck(self.db,fetch)
+                g.recheck(self.db,fetch)
+                self.assertEqual(fetch.call_count,1)
+        self.assertEqual(self.db.execute("SELECT due FROM gallery_checks WHERE job=''").fetchone()[0],self.now+600)
+        self.assertEqual(self.state(),"processing")
+
     def test_partial_and_wrong_post(self):
         def fetch(route):
             self.assertIn("modelVersionId=42&",route)

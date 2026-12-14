@@ -16,10 +16,12 @@ import re
 from pathlib import Path
 import sqlite3
 import sys
+import time
 import uuid
 import warnings
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timedelta
+from urllib.parse import quote
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 from urllib.error import HTTPError, URLError
 from PIL import Image
@@ -346,19 +348,41 @@ async def submit(db, plan, publish, call, remaining, approved=False, reserved=No
         raise Stop("Outcome uncertain. Check history and Civitai. Do not retry.") from None
 
 
+def gallery_matches(route, wanted, fetch):
+    """Return exact (post, image) pairs. Never follow remote nextPage URLs."""
+    found = set()
+    # X includes the intermediate Soft rating omitted by both legacy filters.
+    # Keep the legacy first pages as fallbacks for differing feed behavior.
+    for suffix, budget in (("&nsfw=X", 10), ("", 1), ("&nsfw=true", 1)):
+        cursor = ""
+        seen = set()
+        for page in range(budget):
+            if found == wanted:
+                return found
+            if page:
+                time.sleep(0.5)
+            data = fetch(route + suffix + cursor)
+            items = data["items"]
+            for item in items:
+                pair = (item.get("postId"), item.get("id"))
+                if all(map(positive, pair)) and pair in wanted:
+                    found.add(pair)
+            token = (data.get("metadata") or {}).get("nextCursor")
+            if (not items or not isinstance(token,str) or not token or len(token)>512
+                    or token in seen):
+                break
+            seen.add(token)
+            cursor = "&cursor=" + quote(token,safe="")
+    return found
+
+
 def gallery(receipt, fetch=read):
     ids = set(receipt["imageIds"])
     require(ids and all(map(positive, ids)) and positive(receipt["id"])
             and positive(receipt["modelVersionId"]), "Missing post, version or image IDs.")
     def unmatched(route):
-        # The two public rating filters can return disjoint sets for one post.
-        missing = ids.copy()
-        for suffix in ("", "&nsfw=true"):
-            items = fetch(route + suffix)["items"]
-            missing.difference_update(i["id"] for i in items if i.get("postId") == receipt["id"])
-            if not missing:
-                break
-        return missing
+        wanted={(receipt["id"],i) for i in ids}
+        return ids-{i for _,i in gallery_matches(route,wanted,fetch)}
 
     missing = unmatched(f"images?modelVersionId={receipt['modelVersionId']}&sort=Newest&limit=100")
     if missing:

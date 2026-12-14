@@ -93,6 +93,7 @@ def smoke():
             http.shutdown()
         assert result["state"]=="processing" and result["imageIds"]==[91,92]
         import gallery_checks
+        assert (Path.cwd().parent/"Recheck gallery.cmd").is_file()
         monitor=gallery_checks.Monitor(db)
         rows=monitor.due(db,4000000000)
         seen=gallery_checks.probe(rows,lambda route:dict(items=[
@@ -221,7 +222,7 @@ def schedule_smoke(restart, native):
 
 
 def test_zip(native=False):
-    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-Preview-9.zip"
+    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-Preview-10.zip"
     with tempfile.TemporaryDirectory(prefix="BatchDrop check ") as tmp:
         with zipfile.ZipFile(archive) as z:
             assert z.testzip() is None

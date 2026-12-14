@@ -55,7 +55,7 @@ def probe(rows, fetch):
         try:
             r = json.loads(raw)
             ids = r["imageIds"]
-            if (api.positive(version) and version == r["modelVersionId"] and api.positive(r["id"])
+            if (api.positive(version) and version == rows[0][2] and version == r["modelVersionId"] and api.positive(r["id"])
                     and isinstance(ids, list) and ids and all(map(api.positive, ids))
                     and len(ids) == len(set(ids)) == count):
                 expected[job] = {(r["id"], image) for image in ids}
@@ -64,12 +64,7 @@ def probe(rows, fetch):
     found = set()
     if expected:
         route = f"images?modelVersionId={rows[0][2]}&sort=Newest&limit=100"
-        for suffix in ("", "&nsfw=true"):
-            for item in fetch(route + suffix)["items"]:
-                if api.positive(item.get("postId")) and api.positive(item.get("id")):
-                    found.add((item["postId"], item["id"]))
-            if all(images <= found for images in expected.values()):
-                break
+        found = api.gallery_matches(route, set().union(*expected.values()), fetch)
     return {job for job, images in expected.items() if images <= found}
 
 
@@ -147,3 +142,58 @@ class Monitor:
         if rows:
             Thread(target=self.worker, args=(rows,), daemon=True).start()
             self.active = True
+
+def recheck(db, fetch):
+    """One bounded read per pending gallery, preserving unmatched retry schedules."""
+    now=int(time.time())
+    if db.execute("SELECT 1 FROM gallery_checks WHERE job='' AND due>?",(now,)).fetchone():
+        print("Gallery checks are cooling down. Try again later.")
+        return
+    groups={}
+    for row in db.execute("""SELECT id,receipt,json_extract(plan,'$.modelVersionId'),
+            json_array_length(plan,'$.images') FROM jobs
+            WHERE state IN ('processing','check gallery') AND receipt IS NOT NULL"""):
+        groups.setdefault(row[2],[]).append(row)
+    print("Pending posts:",sum(map(len,groups.values())),flush=True)
+    total=0
+    for version,rows in groups.items():
+        try:
+            matched=probe(rows,fetch)
+        except Exception as error:
+            now=int(time.time())
+            wait=max(now+300,scheduler.retry_at(error,now))
+            with db:
+                db.execute("""INSERT INTO gallery_checks VALUES('',0,0,?)
+                    ON CONFLICT(job) DO UPDATE SET due=max(due,excluded.due)""",(wait,))
+            print("Public lookup unavailable. Unconfirmed posts kept for later.")
+            break
+        with db:
+            for job,raw,_,_ in rows:
+                if job in matched:
+                    changed=db.execute("""UPDATE jobs SET state='published'
+                        WHERE id=? AND receipt=? AND state IN ('processing','check gallery')""",(job,raw))
+                    if changed.rowcount:
+                        db.execute("DELETE FROM gallery_checks WHERE job=?",(job,))
+                        total+=1
+        print(f"Gallery {version} matched {len(matched)} of {len(rows)} posts.",flush=True)
+    print("Updated to published:",total,"No images uploaded.")
+    return total
+
+
+def main():
+    import os
+    import sqlite3
+    from contextlib import closing
+    from pathlib import Path
+    path=Path(os.environ["LOCALAPPDATA"])/"BatchDrop"/"pilot.sqlite3"
+    try:
+        with closing(sqlite3.connect(path.as_uri()+"?mode=rw",uri=True,timeout=5)) as db:
+            recheck(db,api.read)
+    except (OSError,sqlite3.Error,ValueError):
+        print("Cannot access the BatchDrop journal. Use the same Windows account as BatchDrop.")
+        return 1
+    return 0
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
