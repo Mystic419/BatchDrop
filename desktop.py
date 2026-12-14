@@ -22,7 +22,7 @@ from review_ui import BG, CARD, GOLD, MINT, MUTED, WELL, INK, LINE, button, entr
 
 PAGES=("Dashboard","Discovery","Review","Publishing","Settings")
 SUPPORT_URL="https://ko-fi.com/mystic419"
-VERSION="0.1.0-preview.6"
+VERSION="0.1.0-preview.7"
 
 
 def inventory(db):
@@ -599,6 +599,7 @@ class Desktop:
         if self.editor:
             self.editor.sync_gallery()
         self.history.tag_configure("published",foreground=MINT)
+        self.history.tag_configure(gcards.MANUAL,foreground=MINT)
         self.history.tag_configure("check gallery",foreground=GOLD)
         self.history.delete(*self.history.get_children())
         for job,stamp,number,batch,title,state,post in self.db.execute("""

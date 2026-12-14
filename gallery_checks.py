@@ -7,14 +7,45 @@ import time
 import batchdrop as api
 import scheduler
 
-ACK = ("processing", "published", "check gallery")
+MANUAL = "verified by me"
+VERIFIED = ("published", MANUAL)
+PENDING = ("processing", "check gallery")
+ACK = PENDING + VERIFIED
 DAY = 86400
 DELAYS = (300, 900, 1800, 3600, 7200, 14400, 21600)
 HELP = {
     "processing": "Accepted. Waiting for gallery visibility. Checks run while BatchDrop is open.",
     "check gallery": "Still unconfirmed. Check the gallery manually. Daily checks continue. Do not repost.",
-    "published": "All images verified in the target gallery."
+    "published": "All images verified in the target gallery.",
+    MANUAL: "You confirmed this post. Automatic gallery checks are off."
 }
+
+
+def set_manual(db, job, post_id, expected_state):
+    """Only change local verification. Preserve receipt, retry time and asset locks."""
+    if not api.positive(post_id) or expected_state not in (*PENDING, MANUAL):
+        raise ValueError("Select one acknowledged post awaiting verification.")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if expected_state == MANUAL:
+            prior = db.execute("SELECT prior FROM manual_checks WHERE job=? AND post=?",
+                               (job,post_id)).fetchone()
+            if not prior or prior[0] not in PENDING:
+                raise ValueError("Could not restore the previous check status.")
+            state = prior[0]
+        else:
+            state = MANUAL
+        changed = db.execute("""UPDATE jobs SET state=? WHERE id=? AND state=?
+            AND json_type(receipt,'$.id')='integer' AND json_extract(receipt,'$.id')=?""",
+            (state,job,expected_state,post_id))
+        if changed.rowcount != 1:
+            raise ValueError("Post status changed. Check the selection again.")
+        if state == MANUAL:
+            db.execute("INSERT INTO manual_checks(job,post,prior) VALUES(?,?,?)",
+                       (job,post_id,expected_state))
+        else:
+            db.execute("DELETE FROM manual_checks WHERE job=?", (job,))
+    return state
 
 
 def probe(rows, fetch):

@@ -95,7 +95,7 @@ def build(full=False):
         prefix='@echo off\nsetlocal\ncd /d "%~dp0app" || exit /b 1\nset "TCL_LIBRARY=%CD%\\python\\tcl\\tcl8.6"\nset "TK_LIBRARY=%CD%\\python\\tcl\\tk8.6"\n'
         (root/"Launch BatchDrop.cmd").write_text(prefix+'start "" "%CD%\\python\\pythonw.exe" -B "%CD%\\BatchDrop.pyw"\n',encoding="ascii")
         (root/"Test offline caption.cmd").write_text(prefix+'"python\\python.exe" -B offline_caption.py\npause\n',encoding="ascii")
-        archive=Path(tmp)/("BatchDrop-Windows-x64-Preview-6.zip" if full else "BatchDrop-Windows-x64-Caption-Test.zip")
+        archive=Path(tmp)/("BatchDrop-Windows-x64-Preview-7.zip" if full else "BatchDrop-Windows-x64-Caption-Test.zip")
         with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=5) as z:
             for p in sorted(root.rglob("*")):
                 if p.is_file():

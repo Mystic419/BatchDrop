@@ -21,6 +21,37 @@ class GalleryTests(unittest.TestCase):
     def state(self):
         return self.db.execute("SELECT state FROM jobs WHERE id='a'").fetchone()[0]
 
+    def test_manual_confirmation_survives_inflight_and_resume(self):
+        g.scheduler.schema(self.db)
+        self.monitor.record(self.db,self.rows,set(),0,self.now)
+        before=self.db.execute("SELECT receipt,updated FROM jobs").fetchone()
+        g.set_manual(self.db,"a",3,"processing")
+        for matched in (set(),{"a"}):
+            self.monitor.record(self.db,self.rows,matched,0,self.now+600)
+            self.assertEqual(self.state(),g.MANUAL)
+        self.assertFalse(g.Monitor(self.db).due(self.db,self.now+3*g.DAY))
+        self.assertEqual(self.db.execute("SELECT receipt,updated FROM jobs").fetchone(),before)
+        self.assertEqual(self.db.execute("SELECT * FROM assets").fetchall(),[("hash","a","token")])
+        g.set_manual(self.db,"a",3,g.MANUAL)
+        self.assertFalse(self.monitor.due(self.db,self.now+299))
+        self.assertEqual(self.monitor.due(self.db,self.now+300),self.rows)
+        self.monitor.record(self.db,self.rows,{"a"},0,self.now+300)
+        self.assertEqual(self.state(),"published")
+
+    def test_manual_rejects_stale_and_unsafe_states(self):
+        g.scheduler.schema(self.db)
+        for post in (0,False,"3",4):
+            with self.assertRaises(ValueError):
+                g.set_manual(self.db,"a",post,"processing")
+        for state in ("draft","approved","uncertain","reconcile","held","published","uploading"):
+            with self.db:
+                self.db.execute("UPDATE jobs SET state=?",(state,))
+            for shown in (state,"processing"):
+                with self.assertRaises(ValueError):
+                    g.set_manual(self.db,"a",3,shown)
+            self.assertEqual(self.state(),state)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM manual_checks").fetchone()[0],0)
+
     def test_partial_and_wrong_post(self):
         def fetch(route):
             self.assertIn("modelVersionId=42&",route)

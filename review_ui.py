@@ -102,6 +102,7 @@ class Window:
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.pack(fill="both",expand=True)
         self.tree.tag_configure("published",foreground=MINT)
+        self.tree.tag_configure(gcards.MANUAL,foreground=MINT)
         self.tree.tag_configure("check gallery",foreground=GOLD)
         self.tree.bind("<<TreeviewSelect>>",self.choose)
         right=tk.Frame(body,bg=CARD,width=350)
@@ -293,7 +294,7 @@ class Window:
             self.tree.item(str(i),tags=(row[0],))
             if self.current==i:
                 self.guidance=gcards.HELP[row[0]]
-                self.guidance_color=MINT if row[0]=="published" else GOLD
+                self.guidance_color=MINT if row[0] in gcards.VERIFIED else GOLD
                 self.alert.configure(text=self.guidance,fg=self.guidance_color)
 
     def reload(self, select=None):
@@ -460,7 +461,7 @@ class Window:
                 tile.bind("<ButtonRelease-1>",lambda e,m=member:self.drop(e,m))
         self.preview(g["members"][0])
         self.guidance="  •  ".join(filter(None,issues)) or "Check the image, text and destination before approving."
-        self.guidance_color=MINT if locked and self.states[i][0]=="published" else GOLD if any(issues) else MUTED
+        self.guidance_color=MINT if locked and self.states[i][0] in gcards.VERIFIED else GOLD if any(issues) else MUTED
         self.alert.configure(text=self.guidance,fg=self.guidance_color)
         removable=locked and self.states[i][0] in ("approved","deferred","held")
         eligible=not locked and not flags and target and len(self.originals)==len(g["members"])

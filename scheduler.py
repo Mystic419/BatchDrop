@@ -23,6 +23,9 @@ def schema(db):
         job TEXT PRIMARY KEY, review INTEGER, batch INTEGER, position INTEGER, wave INTEGER,
         due INTEGER, retry INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0,
         note TEXT DEFAULT '', approved INTEGER, UNIQUE(review,batch))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS manual_checks(
+        job TEXT PRIMARY KEY, post INTEGER NOT NULL, prior TEXT NOT NULL,
+        confirmed_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
     db.execute("""CREATE TABLE IF NOT EXISTS group_clock(
         review INTEGER PRIMARY KEY, wave INTEGER, started INTEGER)""")
     db.execute("""CREATE TABLE IF NOT EXISTS pacing(

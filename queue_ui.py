@@ -153,8 +153,12 @@ class QueueWindow:
         self.publish=button(self.form,"Start public release",self.start,True)
         self.publish.pack(side="right")
         button(self.form,"Cancel",self.cancel).pack(side="right",padx=8)
-        self.detail=label(w,"",10,MUTED,wraplength=840)
-        self.detail.pack(side="bottom",fill="x",pady=(6,0))
+        info=tk.Frame(w,bg=BG)
+        info.pack(side="bottom",fill="x",pady=(6,0))
+        self.verify=button(info,"Mark as verified",self.toggle_verified)
+        self.verify.pack(side="right",padx=(8,0))
+        self.detail=label(info,"",10,MUTED,wraplength=660)
+        self.detail.pack(side="left",fill="x",expand=True)
         table=tk.Frame(w,bg=WELL)
         table.pack(fill="both",expand=True)
         cols=[("Batch",55),("Group",55),("Local release",147),("Images",58),
@@ -167,6 +171,7 @@ class QueueWindow:
         for state in ("held","uncertain","reconcile","deferred"):
             self.tree.tag_configure(state,foreground=GOLD)
         self.tree.tag_configure("published",foreground=MINT)
+        self.tree.tag_configure(gcards.MANUAL,foreground=MINT)
         self.tree.tag_configure("check gallery",foreground=GOLD)
         scroll=ttk.Scrollbar(table,command=self.tree.yview)
         scroll.pack(side="right",fill="y")
@@ -241,7 +246,8 @@ class QueueWindow:
         self.allowance.configure(text=f"Last check {s.local_time(at)}   /   {left} slots" if at else "Allowance not checked")
         ready=[p for p in rows.values() if p.state in READY]
         sent=sum(p.state in gcards.ACK for p in rows.values())
-        verified=sum(p.state=="published" for p in rows.values())
+        verified=sum(p.state in gcards.VERIFIED for p in rows.values())
+        by_user=sum(p.state==gcards.MANUAL for p in rows.values())
         manual=sum(p.state=="check gallery" for p in rows.values())
         held=sum(p.state in ("held","uncertain","reconcile") for p in rows.values())
         self.summary.configure(text=f"{len(ready)} ready or deferred    /    {sum(p.count for p in ready)} images    /    "
@@ -276,7 +282,7 @@ class QueueWindow:
                 status=f"{sent-verified} awaiting gallery verification. "
                 status+=self.check_label(min(self.check_times.values())) if self.check_times else "Check the gallery before retrying."
             elif verified:
-                status="All posts verified in the gallery."
+                status=(f"Verification complete. {by_user} confirmed manually." if by_user else "All posts verified in the gallery.")
         if self.last_session and not self.session and not paused:
             done=sum(rows[j].state in gcards.ACK for j in self.last_session if j in rows)
             status=f"Session ended   /   {done} of {len(self.last_session)} acknowledged   /   "+status
@@ -298,9 +304,27 @@ class QueueWindow:
             control.configure(state="normal" if valid and not self.session and not self.paused else "disabled")
         p=picked[0] if len(picked)==1 else None
         self.open_link.configure(state="normal" if p and batchdrop.positive(p.post_id) else "disabled")
+        can_verify=(p and batchdrop.positive(p.post_id) and p.state in (*gcards.PENDING,gcards.MANUAL))
+        self.verify.configure(text="Resume checks" if p and p.state==gcards.MANUAL else "Mark as verified",
+                              state="normal" if can_verify else "disabled")
+        self.verify_target=p if can_verify else None
         timing="  "+self.check_label(self.check_times[p.job]) if p and p.job in self.check_times else ""
         self.detail.configure(text=(f"{p.title}   /   {gcards.HELP.get(p.state,p.note or p.state)}{timing}" if p else
             "Ctrl or Shift selects multiple rows. Keep BatchDrop open and the computer awake during a session."))
+
+    def toggle_verified(self):
+        p=self.verify_target
+        if not p or self.tree.selection()!=(p.job,):
+            return
+        try:
+            state=gcards.set_manual(self.db,p.job,p.post_id,p.state)
+            self.notify("Verified locally. Automatic checks stopped." if state==gcards.MANUAL
+                        else "Gallery checks resumed.")
+        except ValueError as exc:
+            self.notify(str(exc))
+        except sqlite3.Error:
+            messagebox.showerror("Verification failed","Could not save the local status.",parent=self.win)
+        self.refresh()
 
     @staticmethod
     def check_label(due):
