@@ -1,5 +1,6 @@
 """Local Civitai key management. No credentials are written to the journal."""
 from queue import SimpleQueue
+import sqlite3
 import threading
 import tkinter as tk
 
@@ -70,8 +71,35 @@ def check_connection(key):
         return False,"Could not verify the posting allowance. Check the connection."
 
 
+def set_saved_choice(db, enabled):
+    with db:
+        db.execute("CREATE TABLE IF NOT EXISTS desktop_preferences(name TEXT PRIMARY KEY,value INTEGER NOT NULL)")
+        db.execute("INSERT OR REPLACE INTO desktop_preferences(name,value) VALUES('use_saved_key',?)",
+                   (int(enabled),))
+
+
+def saved_choice(db):
+    # Standalone review windows can open before desktop settings exist.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_preferences'").fetchone():
+        return False
+    row=db.execute("SELECT value FROM desktop_preferences WHERE name='use_saved_key'").fetchone()
+    if not row or row[0]!=1:
+        return False
+    try:
+        if credential("exists"):
+            return True
+    except KeyUnavailable:
+        return False
+    try:
+        set_saved_choice(db,False)
+    except sqlite3.Error:
+        pass  # Keep the checkbox off even if the journal is busy.
+    return False
+
+
 class KeyPanel:
-    def __init__(self, parent, flash):
+    def __init__(self, parent, flash, db):
+        self.db=db
         self.flash=flash
         self.pending=None
         self.busy=False
@@ -171,6 +199,12 @@ class KeyPanel:
             return
         self.clear()
         self.refresh()
+        if action=="delete":
+            try:
+                set_saved_choice(self.db,False)
+            except sqlite3.Error:
+                self.flash("Local key deleted. Could not reset the publishing preference.")
+                return
         self.flash("Local key deleted" if action=="delete" else "Key saved on this PC",MINT)
 
     def test_connection(self):

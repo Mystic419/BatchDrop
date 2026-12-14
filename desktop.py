@@ -22,7 +22,7 @@ from review_ui import BG, CARD, GOLD, MINT, MUTED, WELL, INK, LINE, button, entr
 
 PAGES=("Dashboard","Discovery","Review","Publishing","Settings")
 SUPPORT_URL="https://ko-fi.com/mystic419"
-VERSION="0.1.0-preview.10"
+VERSION="0.1.0-preview.11"
 
 
 def inventory(db):
@@ -481,7 +481,7 @@ class Desktop:
     def preferences(self):
         f=self.frames["Settings"]
         f.configure(padx=24,pady=6)
-        self.api_keys=api_settings.KeyPanel(f,self.flash)
+        self.api_keys=api_settings.KeyPanel(f,self.flash,self.db)
         self.models=model_setup.ModelPanel(f,self.offer_model)
         label(f,"Release defaults",15,INK,True).pack(fill="x")
         label(f,"Defaults for new schedules only. To release approved batches, open Publishing and choose Publish now or Schedule selected.",

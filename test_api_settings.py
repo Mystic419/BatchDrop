@@ -43,13 +43,13 @@ class KeyTests(unittest.TestCase):
         self.enterContext(patch.object(keys,"win32cred",self.store))
         self.read=self.enterContext(patch.object(batchdrop,"read",side_effect=AssertionError("Unexpected lookup")))
 
-    def panel(self):
+    def panel(self,path=':memory:'):
         try:
             root=tk.Tk()
         except tk.TclError:
             self.skipTest("Tk unavailable")
         root.withdraw()
-        db=batchdrop.journal(":memory:")
+        db=batchdrop.journal(path)
         self.addCleanup(db.close)
         app=desktop.Desktop(root,db)
         self.addCleanup(app.close)
@@ -144,6 +144,39 @@ class KeyTests(unittest.TestCase):
         with patch.object(keys,"win32cred",None),self.assertRaises(keys.KeyUnavailable):
             keys.credential("save","synthetic")
         self.assertFalse(self.store.data)
+
+    def test_saved_choice_survives_cancel_restart_and_opt_out(self):
+        import tempfile
+        from pathlib import Path
+        folder=self.enterContext(tempfile.TemporaryDirectory())
+        path=str(Path(folder)/"test.sqlite3")
+        keys.credential("save","synthetic")
+        app,p=self.panel(path)
+        with app.db:
+            app.db.execute("INSERT INTO reviews(data) VALUES(?)",('{"root":"example","groups":[]}',))
+        app.refresh()
+        app.go("Publishing")
+        q=app.queue
+        q.saved_choice.invoke()
+        q.cancel()
+        self.assertTrue(q.use_saved.get())
+        other,_=self.panel(path)
+        other.go("Publishing")
+        self.assertTrue(other.queue.use_saved.get())
+        self.assertEqual(other.queue.secret["state"],"disabled")
+        other.queue.saved_choice.invoke()
+        self.assertFalse(keys.saved_choice(app.db))
+        self.read.assert_not_called()
+
+    def test_delete_then_replace_resets_choice(self):
+        keys.credential("save","synthetic")
+        app,p=self.panel()
+        keys.set_saved_choice(app.db,True)
+        p.delete.invoke()
+        p.delete.invoke()
+        self.assertFalse(keys.credential("exists"))
+        keys.credential("save","replacement")
+        self.assertFalse(keys.saved_choice(app.db))
 
     def test_publish_explicit_choice_and_cancel(self):
         app,p=self.panel()

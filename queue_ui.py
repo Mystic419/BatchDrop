@@ -155,6 +155,7 @@ class QueueWindow:
         self.secret=entry(self.form)
         self.secret.configure(show="*",exportselection=False,width=24)
         self.secret.pack(side="left",ipady=5,padx=8)
+        self.restore_key_mode()
         self.publish=button(self.form,"Start public release",self.start,True)
         self.publish.pack(side="right")
         button(self.form,"Cancel",self.cancel).pack(side="right",padx=8)
@@ -424,6 +425,7 @@ class QueueWindow:
         self.pending=picked
         self.actions.pack_forget()
         self.notify()
+        self.restore_key_mode()
         self.form.pack(fill="x")
         self.tree.configure(selectmode="none")
         first=s.local_time(min(p.due for p in picked))
@@ -447,9 +449,17 @@ class QueueWindow:
         self.warning.configure(text=f"Publish {len(picked)} post{'s' if len(picked)!=1 else ''} ({sum(p.count for p in picked)} originals with metadata) "
             f"from review {self.number} to Civitai. {timing} "
             f"Groups {cfg['interval']} min apart. Pause {cfg['pause']}s every {cfg['cycle']} posts. Account limits apply.")
-        (self.when if mode=="later" else self.secret).focus_set()
+        (self.when if mode=="later" else self.saved_choice if self.use_saved.get() else self.secret).focus_set()
+
+    def restore_key_mode(self):
+        self.use_saved.set(api_settings.saved_choice(self.db))
+        self.secret.configure(state="disabled" if self.use_saved.get() else "normal")
 
     def key_mode(self):
+        try:
+            api_settings.set_saved_choice(self.db,self.use_saved.get())
+        except sqlite3.Error:
+            self.notify("Could not save this preference. This choice applies to this session only.")
         self.secret.configure(state="normal")
         if self.use_saved.get():
             self.secret.delete(0,"end")
@@ -461,9 +471,10 @@ class QueueWindow:
         self.pending=()
         self.timing.pack_forget()
         self.mode="queue"
-        self.use_saved.set(False)
         self.secret.configure(state="normal")
         self.secret.delete(0,"end")
+        if self.use_saved.get():
+            self.secret.configure(state="disabled")
         self.form.pack_forget()
         self.actions.pack(fill="x")
         self.tree.configure(selectmode="extended")
@@ -481,6 +492,8 @@ class QueueWindow:
         try:
             key=api_settings.credential("read") if self.use_saved.get() else self.secret.get().strip()
         except api_settings.KeyUnavailable:
+            self.use_saved.set(False)
+            self.key_mode()
             self.notify("Saved key unavailable. Check Settings or enter a session key.")
             return
         if not api_settings.valid(key):

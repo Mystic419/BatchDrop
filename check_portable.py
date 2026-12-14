@@ -222,7 +222,7 @@ def schedule_smoke(restart, native):
 
 
 def test_zip(native=False):
-    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-Preview-10.zip"
+    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-Preview-11.zip"
     with tempfile.TemporaryDirectory(prefix="BatchDrop check ") as tmp:
         with zipfile.ZipFile(archive) as z:
             assert z.testzip() is None
