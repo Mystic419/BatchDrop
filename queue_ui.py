@@ -116,7 +116,9 @@ class QueueWindow:
         self.progress.pack(fill="x")
         self.status=label(w,"",10,MUTED,wraplength=840)
         self.status.pack(fill="x",pady=6)
+        self.problem=label(w,"",10,GOLD,True,wraplength=820)
         bottom=tk.Frame(w,bg=CARD,padx=12,pady=10)
+        self.bottom=bottom
         bottom.pack(side="bottom",fill="x",pady=(10,0))
         self.notice=label(bottom,"",10,GOLD,True)
         self.notice.pack(side="bottom",fill="x",pady=(5,0))
@@ -228,6 +230,10 @@ class QueueWindow:
             done=sum(p.state in gcards.ACK for job,p in rows.items() if job in self.last_session)
             if hasattr(self.owner,"session_ended"):
                 self.owner.session_ended(ended.failed,paused,done,len(self.last_session))
+            failed=next((p for p in rows.values() if p.job in self.last_session and p.state in s.ATTENTION),None)
+            if failed:
+                self.tree.selection_set(failed.job)
+                self.tree.see(failed.job)
             if ended.failed:
                 messagebox.showerror("Session stopped","Check history and Civitai before retrying. Reservations are retained.",parent=self.win)
         for job in self.rows.keys()-rows.keys():
@@ -261,12 +267,17 @@ class QueueWindow:
         self.progress.configure(maximum=max(1,len(rows)),value=sent)
         active=next((p for p in rows.values() if p.state in ("uploading","creating")),None)
         waiting=[p for p in ready if not self.session or p.job in self.last_session]
-        blocked=next((p for p in rows.values() if p.state=="uncertain"),None)
+        blocked=next((p for p in rows.values() if p.state in ("uncertain","reconcile")),None)
+        issue=blocked or next((p for p in rows.values() if p.state=="held"),None) or next(
+            (p for p in rows.values() if p.state=="set aside"),None)
+        if issue and not self.session and not self.pending and self.tree.selection()!=(issue.job,):
+            self.problem.configure(text=f"Batch {issue.batch} ({issue.state})   /   "+s.recovery(self.db,self.number,issue.batch))
+            if not self.problem.winfo_manager():
+                self.problem.pack(before=self.bottom,fill="x",pady=(0,6))
+        else:
+            self.problem.pack_forget()
         if blocked and not self.session:
-            if s.partial_upload(self.db,blocked.job):
-                status=f"Upload interrupted. Select batch {blocked.batch} alone and click Set aside to continue with other batches."
-            else:
-                status=f"Batch {blocked.batch} may have posted. Check history and Civitai. Do not retry."
+            status=f"Publishing blocked. Select batch {blocked.batch} alone to review the problem."
         elif paused:
             status="All queues paused after the current post. Clearing the pause requires a separate start."
         elif active:
@@ -317,19 +328,22 @@ class QueueWindow:
         p=picked[0] if len(picked)==1 else None
         self.open_link.configure(state="normal" if p and batchdrop.positive(p.post_id) else "disabled")
         self.isolate_target=None
+        self.detail.configure(fg=GOLD if p and p.state in s.ATTENTION else MUTED)
         if p and p.state=="uncertain":
             progress=s.partial_upload(self.db,p.job)
             if progress:
                 self.verify_target=None
                 self.isolate_target=p
                 self.verify.configure(text="Set aside",state="disabled" if self.session or self.pending else "normal")
-                self.detail.configure(text=f"Batch {p.batch}   /   {progress[0]} of {progress[1]} uploads confirmed. "
-                    "Set aside keeps all images reserved and lets other batches continue. No automatic retry.")
+                self.detail.configure(text=f"Batch {p.batch}   /   "+s.recovery(self.db,self.number,p.batch))
                 return
         can_verify=(p and batchdrop.positive(p.post_id) and p.state in (*gcards.PENDING,gcards.MANUAL))
         self.verify.configure(text="Resume checks" if p and p.state==gcards.MANUAL else "Mark as verified",
                               state="normal" if can_verify else "disabled")
         self.verify_target=p if can_verify else None
+        if p and p.state in s.ATTENTION:
+            self.detail.configure(text=f"Batch {p.batch}   /   "+s.recovery(self.db,self.number,p.batch))
+            return
         timing="  "+self.check_label(self.check_times[p.job]) if p and p.job in self.check_times else ""
         self.detail.configure(text=(f"{p.title}   /   {gcards.HELP.get(p.state,p.note or p.state)}{timing}" if p else
             "Ctrl or Shift selects multiple rows. Keep BatchDrop open and the computer awake during a session."))

@@ -469,6 +469,8 @@ class Window:
         self.save_button.configure(state="disabled" if locked else "normal")
         self.ideas_button.configure(state="disabled" if locked or self.ideas_busy else "normal")
         issues=list(flags) if not locked else [gcards.HELP.get(self.states[i][0],self.states[i][0]),self.states[i][3]]
+        if locked and self.states[i][0] in s.ATTENTION:
+            issues=[s.recovery(self.db,self.number,i)]
         if not locked and len(self.gallery_keys)==1 and any(
                 preparation.lora_keys(self.data["rows"][m-1]) or self.data["rows"][m-1]["hints"].get("lora_name")
                 for m in g["members"]):

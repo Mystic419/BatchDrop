@@ -103,7 +103,7 @@ def build(full=False):
         (root/"Test offline caption.cmd").write_text(prefix+'"python\\python.exe" -B offline_caption.py\npause\n',encoding="ascii")
         if full:
             (root/"Recheck gallery.cmd").write_text(prefix+'"python\\python.exe" -B gallery_checks.py\npause\n',encoding="ascii")
-        archive=Path(tmp)/("BatchDrop-Windows-x64-Preview-11.zip" if full else "BatchDrop-Windows-x64-Caption-Test.zip")
+        archive=Path(tmp)/("BatchDrop-Windows-x64-Preview-12.zip" if full else "BatchDrop-Windows-x64-Caption-Test.zip")
         with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=5) as z:
             for p in sorted(root.rglob("*")):
                 if p.is_file():

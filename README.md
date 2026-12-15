@@ -6,7 +6,7 @@ Windows desktop review and supervised publishing pilot
 
 ## Full portable preview for Windows x64
 
-Extract the entire **BatchDrop-Windows-x64-Preview-11.zip** into a writable folder. Close any other running copy and double-click **Launch BatchDrop.cmd**. The preview includes its own Python, Node.js and bundled Civitai MCP server. Caption models and llama.cpp remain optional downloads in Settings. The full preview shares the source app's current-user journal, scheduled task name and Windows credential. Disable startup and scheduled discovery before moving the folder. Running two copies against the same journal is discouraged.
+Extract the entire **BatchDrop-Windows-x64-Preview-12.zip** into a writable folder. Close any other running copy and double-click **Launch BatchDrop.cmd**. The preview includes its own Python, Node.js and bundled Civitai MCP server. Caption models and llama.cpp remain optional downloads in Settings. The full preview shares the source app's current-user journal, scheduled task name and Windows credential. Disable startup and scheduled discovery before moving the folder. Running two copies against the same journal is discouraged.
 
 **This build can publish real posts.** Check image order, gallery, text and embedded metadata before approval. Publishing requires a separate confirmation. Dashboard → About shows the version and optional [Ko-fi support page](https://ko-fi.com/mystic419). The browser opens only on request.
 
@@ -124,6 +124,10 @@ Under **Release schedule**, the afternoon preset previews the next 3 PM local re
 6. If you have checked every image on the post yourself, select that one **processing** or **check gallery** row and click **Mark as verified**. **Verified by me** records your confirmation locally and stops future checks for that post. It does not establish automatic model gallery placement. **Resume checks** restores the previous state and retry schedule. Both actions preserve the original receipt and duplicate protection and send nothing to Civitai.
 
 ### Recover from an interrupted image upload
+
+Publishing highlights the first blocking batch and shows guidance for any selected error. Review shows the same advice. A timeout or reported HTTP code can help diagnose the failure. Older records may have no cause.
+
+After **Set aside**, check your Civitai posts and drafts for a match. If neither exists and BatchDrop says **No post requested**, you can upload the batch manually on Civitai. The local record stays reserved. If a post may exist, do not upload again. Inspect any matching draft before deciding whether to finish it or discard it. BatchDrop never deletes remote drafts.
 
 In **Publishing**, select the **uncertain** batch alone. **Set aside** appears only when the stored image reservations are intact and the upload stopped before post creation. This preserves all image hashes and partial upload references, and excludes the batch from future sessions. No files are sent or deleted. Choose **Select ready**, check the remaining batches, then choose and confirm a release option. Account limits, retry times and pauses still apply. Review interrupted images separately and keep the originals.
 

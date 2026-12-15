@@ -131,10 +131,15 @@ class QueueTests(unittest.TestCase):
             queue_ui.checked(self.db,1,[win.rows[ready]])
         win.tree.selection_set(failed)
         root.update()
+        self.assertIn("Request timed out.",win.detail["text"])
+        self.assertIn("1/3 confirmed",win.detail["text"])
+        self.assertIn("No post requested",owner.guidance)
         self.assertEqual(win.verify["text"],"Set aside")
         win.verify.invoke()
         root.update()
         self.assertEqual(win.rows[failed].state,"set aside")
+        self.assertIn("Request timed out.",win.problem["text"])
+        self.assertIn("reupload manually",win.problem["text"])
         self.assertFalse(win.session)
         self.assertEqual(self.transfers,1)
         self.assertEqual(self.db.execute("SELECT * FROM assets WHERE job=?",(failed,)).fetchall(),assets)
@@ -151,6 +156,32 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.posts,[(self.now,2)])
         self.assertIsNone(self.step())
         self.assertEqual(self.transfers,2)
+
+    def test_legacy_upload_advice_requires_intact_reservations(self):
+        self.setup_images([3])
+        job=self.approve(1)
+        with self.db:
+            self.db.execute("UPDATE jobs SET state='set aside'")
+            self.db.execute("UPDATE releases SET note='Upload interrupted. 1/3 confirmed. No post requested. Images reserved.'")
+            self.db.execute("UPDATE assets SET remote=? WHERE hash=?",(str(uuid.uuid4()),self.data["rows"][0]["sha256"]))
+        advice=s.recovery(self.db,1,1)
+        self.assertIn("1/3 confirmed",advice)
+        self.assertIn("Cause unavailable",advice)
+        self.assertIn("reupload manually",advice)
+        with self.db:
+            self.db.execute("DELETE FROM assets WHERE job=?",(job,))
+        self.assertIn("Do not reupload",s.recovery(self.db,1,1))
+
+    def test_upload_http_diagnostics_omit_remote_content(self):
+        self.setup_images([1])
+        self.approve(1)
+        async def rejected(name,args):
+            raise b.tool_failure({"error":"Upload PUT failed: 503 confidential response"})
+        self.assertIsNone(self.step(send=rejected))
+        note=s.states(self.db,1)[1][3]
+        self.assertNotIn("confidential",note)
+        self.assertIn("HTTP 503",s.recovery(self.db,1,1))
+        self.assertFalse(self.posts)
 
     def test_set_aside_rejects_inconsistent_or_active_jobs(self):
         self.setup_images([3])
@@ -185,6 +216,8 @@ class QueueTests(unittest.TestCase):
         self.assertIsNone(self.step())
         self.assertEqual(self.transfers,2)
         self.assertEqual(s.states(self.db,1)[1][0],"uncertain")
+        self.assertIn("Do not reupload",s.recovery(self.db,1,1))
+        self.assertIn("drafts",s.recovery(self.db,1,1))
         with self.assertRaises(ValueError):
             s.set_aside(self.db,next(iter(s.queue(self.db)))[7],1,1)
         with self.assertRaises(ValueError):

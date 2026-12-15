@@ -209,10 +209,10 @@ def unapprove(db,number,batch):
         update(db,number,data)
 
 
-def partial_upload(db,job):
+def partial_upload(db,job,*,inspect_aside=False):
     """Only an intact prefix of upload tokens proves the create step was not reached."""
     row=db.execute("""SELECT plan FROM jobs JOIN releases ON id=job
-        WHERE id=? AND state='uncertain' AND receipt IS NULL""",(job,)).fetchone()
+        WHERE id=? AND state=? AND receipt IS NULL""",(job,"set aside" if inspect_aside else "uncertain")).fetchone()
     if not row:
         return None
     try:
@@ -232,6 +232,37 @@ def partial_upload(db,job):
         return None
 
 
+ATTENTION=("uncertain","reconcile","set aside","held")
+
+
+def recovery(db,review,batch):
+    """Use reservations and receipt state, never free-form error text, to decide advice."""
+    row=db.execute("""SELECT job,state,note FROM releases JOIN jobs ON id=job
+                      WHERE review=? AND batch=?""",(review,batch)).fetchone()
+    if not row:
+        return ""
+    job,state,note=row
+    if state=="held":
+        return f"{note} Remove approval in Review, fix the issue and approve again."
+    if state=="reconcile":
+        return "Receipt incomplete. Open the post and compare images. Check Civitai drafts if missing. Do not reupload."
+    if state not in ("uncertain","set aside"):
+        return ""
+    aside=state=="set aside"
+    progress=partial_upload(db,job,inspect_aside=aside)
+    reason=note.rsplit(". ",1)[-1] if note else ""
+    if reason not in ("Request timed out.","Connection failed.","Local storage error.","Invalid response.") and not (
+            len(reason)==9 and reason.startswith(("HTTP 4","HTTP 5")) and reason[5:8].isdigit() and reason.endswith(".")):
+        reason="Cause unavailable."
+    if not progress:
+        return (f"Post unconfirmed. {reason} Do not reupload. Check Civitai posts and drafts. "
+                "If a matching draft exists, review it before publishing or discarding it.")
+    count,total=progress
+    action=("Check posts and drafts first. If absent, reupload manually on Civitai. Images stay reserved."
+            if aside else "In Publishing, choose Set aside to continue other batches. Keep the originals.")
+    return f"Upload interrupted. {count}/{total} confirmed. {reason} No post requested.\n{action}"
+
+
 def set_aside(db,job,review,batch):
     """Stop blocking other approvals without releasing or replaying any asset."""
     with db:
@@ -241,10 +272,8 @@ def set_aside(db,job,review,batch):
             "SELECT 1 FROM releases WHERE job=? AND review=? AND batch=?",
             (job,review,batch)).fetchone():
             raise ValueError("Cannot isolate this batch. Check history and Civitai before retrying.")
-        count,total=progress
+        # Preserve the original failure reason across restarts.
         db.execute("UPDATE jobs SET state='set aside' WHERE id=?",(job,))
-        db.execute("""UPDATE releases SET note=? WHERE job=?""",
-                   (f"Upload interrupted. {count}/{total} confirmed. No post requested. Images reserved.",job))
 
 
 def queue(db):

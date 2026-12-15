@@ -290,6 +290,34 @@ def journal(path):
     return db
 
 
+def tool_failure(data):
+    # Never persist response bodies, signed upload URLs or exception messages.
+    error=Stop("MCP operation failed.")
+    message=data.get("error") if isinstance(data,dict) else None
+    if isinstance(message,str):
+        match=re.match(r"(?:API |Upload PUT failed: |[a-zA-Z.]+ failed: )([45][0-9]{2})\b",message)
+        if match:
+            error.status=int(match[1])
+        elif message=="fetch failed":
+            return ConnectionError()
+    return error
+
+
+def failure_reason(exc):
+    status=getattr(exc,"status",None)
+    if type(status) is int and 400<=status<=599:
+        return f"HTTP {status}."
+    if isinstance(exc,TimeoutError):
+        return "Request timed out."
+    if isinstance(exc,ConnectionError):
+        return "Connection failed."
+    if isinstance(exc,sqlite3.Error):
+        return "Local storage error."
+    if isinstance(exc,(KeyError,ValueError,TypeError)):
+        return "Invalid response."
+    return "Cause unavailable."
+
+
 async def submit(db, plan, publish, call, remaining, approved=False, reserved=None):
     require(approved and positive(remaining), "Approval and posting allowance required.")
     blobs = []
@@ -338,13 +366,13 @@ async def submit(db, plan, publish, call, remaining, approved=False, reserved=No
             if reserved:
                 scheduler.finish(db,job)
         return dict(receipt, state=state)
-    except Exception:
+    except Exception as exc:
         with db:
             db.execute("UPDATE jobs SET state='uncertain',updated=CURRENT_TIMESTAMP WHERE id=?", (job,))
             if reserved:
                 note=(f"Upload interrupted. {len(images)}/{len(blobs)} confirmed. No post requested."
                       if len(images)<len(blobs) else "Post creation unconfirmed. Check Civitai. Do not retry.")
-                db.execute("UPDATE releases SET note=? WHERE job=?",(note,job))
+                db.execute("UPDATE releases SET note=? WHERE job=?",(note+" "+failure_reason(exc),job))
         raise Stop("Outcome uncertain. Check history and Civitai. Do not retry.") from None
 
 
@@ -423,7 +451,9 @@ async def connection(server, key):
                 await client.initialize()
                 async def call(name, args):
                     result = await client.call_tool(name, args)
-                    require(not result.isError and result.structuredContent, "MCP operation failed.")
+                    if result.isError:
+                        raise tool_failure(result.structuredContent)
+                    require(result.structuredContent, "MCP operation failed.")
                     return result.structuredContent
                 yield call
 
