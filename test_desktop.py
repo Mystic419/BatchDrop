@@ -344,6 +344,40 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(app.editor.values()["title"],"Pending")
         app.close()
 
+    def test_picker_after_completed_session_on_every_tab(self):
+        one,two=self.setup_review(1),self.setup_review(2)
+        job=s.approve(self.db,one,s.snapshot(self.db,one),1,
+                      dict(title="Sample",description="Green square."),s.settings(self.db,one))
+        app=self.launch()
+        app.go("Publishing",one)
+        q=app.queue
+        for page in desktop.PAGES:
+            with self.subTest(page=page):
+                app.go("Publishing",one)
+                q.select_ready()
+                q.confirm()
+                q.secret.insert(0,"synthetic")
+                with patch("queue_ui.Session") as worker:
+                    worker.return_value.is_alive.return_value=False
+                    worker.return_value.failed=False
+                    q.start()
+                    worker.return_value.start.assert_called_once()
+                self.assertIsNone(q.session)
+                self.assertEqual(q.last_session,{job})
+                app.go(page)
+                app.picker.current(list(app.items).index(two))
+                app.picker.event_generate("<<ComboboxSelected>>")
+                self.tk.update()
+                if self.errors:
+                    raise self.errors.pop()[1]
+                self.assertEqual((app.number,q.number,app.page),(two,two,page))
+                self.assertFalse(q.last_session)
+                self.assertFalse(q.rows)
+                self.assertFalse(q.secret.get())
+                self.assertFalse(q.pending)
+                self.assertEqual(s.states(self.db,one)[1][0],"approved")
+        app.close()
+
     def test_publishing_clears_key_and_stays_scoped(self):
         one,two=self.setup_review(1),self.setup_review(2)
         job=s.approve(self.db,one,s.snapshot(self.db,one),1,dict(title="Sample",description="Green square."),s.settings(self.db,one))

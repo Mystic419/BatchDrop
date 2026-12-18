@@ -93,7 +93,7 @@ class QueueWindow:
         self.timer=self.notice_timer=None
         self.rows={}
         self.check_times={}
-        self.last_session=set()
+        self.last_session=frozenset()
         self.rendered_session=None
         w=self.win=panel if panel is not None else tk.Toplevel(owner.root)
         w.configure(bg=BG,padx=16,pady=14)
@@ -197,7 +197,7 @@ class QueueWindow:
             raise ValueError("Finish or pause the current session before switching reviews.")
         self.cancel()
         self.notify()
-        self.last_session.clear()
+        self.last_session=frozenset()
         self.number=number
         self.group.current(0)
         self.heading.configure(text=f"Publishing queue   /   Review {number}")

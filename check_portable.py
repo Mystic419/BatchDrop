@@ -214,6 +214,18 @@ def schedule_smoke(restart, native):
         assert [name for name,_ in calls]==([] if restart else ["upload_image","create_post"])
         assert db.execute("SELECT batch,state FROM jobs JOIN releases ON id=job ORDER BY batch").fetchall()==[
             (1,"approved"),(2,"processing")]
+        if not restart:
+            other=preparation.resolve(db,preparation.discover(folder,b.inspect_image),lambda _:version)
+            app.refresh()
+            app.restore()
+            root.update()
+            for target in (other,number):
+                app.picker.current(list(app.items).index(target))
+                app.picker.event_generate("<<ComboboxSelected>>")
+                root.update()
+                assert not errors and app.number==q.number==target and not q.last_session
+                assert not q.session and not q.pending and len(calls)==2
+            print("Review selector switched both ways after tray publishing",flush=True)
         app.cleanup_tray()
         app.hidden=False
         app.close()
@@ -222,7 +234,7 @@ def schedule_smoke(restart, native):
 
 
 def test_zip(native=False):
-    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-Preview-12.zip"
+    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-Preview-13.zip"
     with tempfile.TemporaryDirectory(prefix="BatchDrop check ") as tmp:
         with zipfile.ZipFile(archive) as z:
             assert z.testzip() is None

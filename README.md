@@ -6,7 +6,7 @@ Windows desktop review and supervised publishing pilot
 
 ## Full portable preview for Windows x64
 
-Extract the entire **BatchDrop-Windows-x64-Preview-12.zip** into a writable folder. Close any other running copy and double-click **Launch BatchDrop.cmd**. The preview includes its own Python, Node.js and bundled Civitai MCP server. Caption models and llama.cpp remain optional downloads in Settings. The full preview shares the source app's current-user journal, scheduled task name and Windows credential. Disable startup and scheduled discovery before moving the folder. Running two copies against the same journal is discouraged.
+Extract the entire **BatchDrop-Windows-x64-Preview-13.zip** into a writable folder. Close any other running copy and double-click **Launch BatchDrop.cmd**. The preview includes its own Python, Node.js and bundled Civitai MCP server. Caption models and llama.cpp remain optional downloads in Settings. The full preview shares the source app's current-user journal, scheduled task name and Windows credential. Disable startup and scheduled discovery before moving the folder. Running two copies against the same journal is discouraged.
 
 **This build can publish real posts.** Check image order, gallery, text and embedded metadata before approval. Publishing requires a separate confirmation. Dashboard → About shows the version and optional [Ko-fi support page](https://ko-fi.com/mystic419). The browser opens only on request.
 
