@@ -1,5 +1,6 @@
 """One-shot discovery. No publication, credentials or resident folder watcher."""
 from contextlib import closing
+import base64
 import json
 import os
 from pathlib import Path
@@ -51,7 +52,34 @@ def task_command(cfg):
             "-Catchup","Yes" if cfg["catchup"] else "No"]
 
 
-def save(db,cfg):
+TASK_ERRORS={
+    21:"Windows could not read scheduled tasks. Check that Task Scheduler is running and accessible.",
+    22:"A different task uses the BatchDrop name. Inspect its actions in Task Scheduler. It was left unchanged.",
+    23:"A discovery task is running or queued. Wait for it to finish and save again.",
+    25:"The Windows task changed during confirmation. Review the schedule and save again.",
+    26:"Windows could not remove the discovery task. Check Task Scheduler permissions.",
+    27:"The BatchDrop installation is incomplete. Extract the full ZIP and retry.",
+    28:"Windows rejected the schedule update. Check Task Scheduler permissions and task history.",
+}
+
+
+def save_error(exc):
+    if isinstance(exc,sqlite3.Error):
+        return "Could not save to the local journal. Close other copies of BatchDrop and retry."
+    if isinstance(exc,subprocess.TimeoutExpired):
+        return "Task Scheduler timed out. Check the task time in Windows before retrying."
+    if isinstance(exc,subprocess.CalledProcessError):
+        if exc.returncode in TASK_ERRORS:
+            return TASK_ERRORS[exc.returncode]
+        if any(marker in (exc.stderr or b"").lower() for marker in
+               (b"pssecurityexception",b"securityerror",b"authorizationmanager check failed")):
+            return ("Windows blocked the scheduling script. If you trust the ZIP, check its Properties "
+                    "for Unblock, then extract it again. Follow any administrator policy.")
+        return f"Windows PowerShell could not update discovery (exit {exc.returncode}). Check the installation and script permissions."
+    return "Could not launch Windows PowerShell. Check the installation and Windows permissions."
+
+
+def save(db,cfg,*,confirm_move=None):
     old=settings(db)
     try:
         validate(cfg)
@@ -60,14 +88,32 @@ def save(db,cfg):
             raise
         # Permit disabling the task even with a disconnected source drive.
         cfg=dict(old,enabled=False)
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        if settings(db)!=old:
-            raise ValueError("Settings changed. Reopen Discovery.")
-        db.execute("INSERT OR REPLACE INTO discovery_config VALUES(1,?)",(json.dumps(cfg),))
-        if cfg["enabled"] or old["enabled"]:
-            subprocess.run(task_command(cfg),cwd=BASE,check=True,timeout=25,
-                           capture_output=True,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+    confirmed=[]
+    while True:
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if settings(db)!=old:
+                    raise ValueError("Settings changed. Reopen Discovery.")
+                db.execute("INSERT OR REPLACE INTO discovery_config VALUES(1,?)",(json.dumps(cfg),))
+                if cfg["enabled"] or old["enabled"]:
+                    subprocess.run(task_command(cfg)+confirmed,cwd=BASE,check=True,timeout=25,
+                                   capture_output=True,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+            return
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode!=24 or confirmed or confirm_move is None:
+                raise
+            match=re.fullmatch(rb"BD_FOLDER=([A-Za-z0-9+/=]{1,4096})",(exc.stdout or b"").strip())
+            if not match:
+                raise
+            token=match[1]
+            folder=base64.b64decode(token,validate=True).decode("utf8")
+            if not folder.isprintable() or not Path(folder).is_absolute():
+                raise
+            # The failed transaction rolled back before we ask the user.
+            if not confirm_move(folder,cfg):
+                raise ValueError("Cancelled. Schedule unchanged.") from None
+            confirmed=["-ConfirmedTask",token.decode("ascii")]
 
 
 def run(db,api,parser,scheduled=False):
@@ -259,14 +305,21 @@ def window(db,parent=None,folder="",*,panel=None,open_review=None):
     def values():
         return dict(folder=path.get().strip(),enabled=enabled.get(),days=[d for d in DAYS if days[d].get()],
                     at=at.get().strip(),recursive=recursive.get(),caption=caption.get(),catchup=catchup.get())
+    def confirm_move(folder,new):
+        action=(f"Move the scheduled scan to this copy and save {new['at']} local time?\n{BASE}"
+                if new["enabled"] else "Remove that scheduled scan?")
+        return messagebox.askyesno("Existing BatchDrop schedule",
+            f"Windows runs discovery from another BatchDrop folder.\n{folder}\n\n{action}\n\n"
+            "This affects discovery only. No images will be published.",parent=w,default="no")
     def store():
         try:
-            save(db,values())
-            notify("Discovery settings saved")
+            new=values()
+            save(db,new,confirm_move=confirm_move)
+            notify(f"Discovery scheduled for {new['at']} local time" if new["enabled"] else "Scheduled discovery off")
         except ValueError as exc:
             notify(str(exc))
-        except (OSError,sqlite3.Error,subprocess.SubprocessError):
-            messagebox.showerror("Cannot save","Check Windows Task Scheduler access and the local database. Settings were not saved.",parent=w)
+        except (OSError,sqlite3.Error,subprocess.SubprocessError) as exc:
+            messagebox.showerror("Cannot save",save_error(exc)+"\nLocal settings were not saved.",parent=w)
     def launch(*args):
         return subprocess.Popen([str(Path(sys.executable).with_name("pythonw.exe")),
                                  str(BASE/"batchdrop.py"),*args],cwd=BASE)

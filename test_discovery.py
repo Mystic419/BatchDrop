@@ -128,6 +128,86 @@ class DiscoveryTests(unittest.TestCase):
             d.save(self.db,dict(cfg,enabled=False))
             self.assertIn("Disable",task.call_args.args[0])
 
+    def test_move_schedule_requires_confirmation_and_rechecks(self):
+        import base64
+        old=dict(self.cfg,enabled=True,at="16:48")
+        new=dict(old,at="03:00")
+        folder=str(self.root/"previous copy")
+        token=base64.b64encode(folder.encode())
+        conflict=subprocess.CalledProcessError(24,"task",output=b"BD_FOLDER="+token+b"\r\n")
+        def accept(previous,cfg):
+            self.assertEqual(previous,folder)
+            self.assertEqual(cfg,new)
+            self.assertFalse(self.db.in_transaction)
+            self.assertEqual(d.settings(self.db),old)
+            return True
+        with patch.object(subprocess,"run") as task:
+            d.save(self.db,old)
+            task.side_effect=[conflict,conflict,subprocess.CalledProcessError(25,"task"),conflict,None]
+            with self.assertRaisesRegex(ValueError,"Cancelled"):
+                d.save(self.db,new,confirm_move=lambda *_:False)
+            self.assertEqual(d.settings(self.db),old)
+            with self.assertRaises(subprocess.CalledProcessError):
+                d.save(self.db,new,confirm_move=accept)
+            self.assertEqual(d.settings(self.db),old)
+            d.save(self.db,new,confirm_move=accept)
+            self.assertEqual(task.call_args.args[0][-2:],["-ConfirmedTask",token.decode()])
+            self.assertEqual(d.settings(self.db),new)
+
+    def test_task_errors_are_specific_and_safe(self):
+        for code,hint in [(21,"read"),(22,"different"),(23,"running"),(28,"rejected"),(1,"blocked")]:
+            exc=subprocess.CalledProcessError(code,"task",stderr=b"PSSecurityException private-data")
+            self.assertIn(hint,d.save_error(exc))
+            self.assertNotIn("private-data",d.save_error(exc))
+
+    @unittest.skipUnless(shutil.which("powershell.exe"),"Windows PowerShell required")
+    def test_windows_discovery_task_with_mock_scheduler(self):
+        import base64
+        import sys
+        # Replace all scheduler commands before executing this isolated fixture.
+        source=(d.BASE/"discovery_task.ps1").read_text()
+        for verb in ("Get","New","Register","Unregister"):
+            source=source.replace(verb+"-ScheduledTask",verb+"-FixtureTask")
+        fixture=r"""
+function Get-FixtureTask {
+    $folder='D:\Previous copy'
+    $arg='"D:\Previous copy\batchdrop.py" discovery --scheduled'
+    if ($AtTime -eq '03:01') { $arg='other' }
+    $state=if ($AtTime -eq '03:02') {'Running'} else {'Ready'}
+    [pscustomobject]@{TaskName=$name;Description="BatchDrop local image discovery for $folder";State=$state;
+        Actions=@([pscustomobject]@{Execute='C:\Python314\pythonw.exe'; WorkingDirectory=$folder; Arguments=$arg})}
+}
+function New-FixtureTaskTrigger { param([switch]$Weekly,$DaysOfWeek,$At) $At.ToString('HH:mm') }
+function New-FixtureTaskAction { param($Execute,$WorkingDirectory,$Argument) $Argument }
+function New-FixtureTaskSettingsSet { 'settings' }
+function New-FixtureTaskPrincipal { 'principal' }
+function Register-FixtureTask {
+    param($Trigger,$Action)
+    if ($Trigger -ne '03:00' -or $Action -ne ('"'+$PSScriptRoot+'\batchdrop.py" discovery --scheduled')) {throw 'wrong task'}
+    [Console]::WriteLine('updated')
+}
+function Unregister-FixtureTask { [Console]::WriteLine('removed') }
+"""
+        script=self.root/"fixture.ps1"
+        script.write_text(source.replace("$identity =",fixture+"\n$identity ="))
+        (self.root/"batchdrop.py").touch()
+        token=base64.b64encode(br"D:\Previous copy").decode()
+        def run(at,enabled=True,confirm=None):
+            args=d.task_command(dict(self.cfg,at=at,enabled=enabled))
+            args[0]=shutil.which("pwsh.exe") or args[0]
+            args[args.index("-File")+1]=str(script)
+            args[args.index("-Python")+1]=sys.executable
+            if confirm:
+                args+=["-ConfirmedTask",confirm]
+            result=subprocess.run(args,capture_output=True,timeout=20)
+            return result.returncode,result.stdout.strip()
+        self.assertEqual(run("03:00"),(24,b"BD_FOLDER="+token.encode()))
+        self.assertEqual(run("03:00",confirm=token),(0,b"updated"))
+        self.assertEqual(run("03:00",False,token),(0,b"removed"))
+        self.assertEqual(run("03:01",confirm=token)[0],22)
+        self.assertEqual(run("03:02",confirm=token)[0],23)
+        self.assertEqual(run("03:00",confirm="changed")[0],25)
+
     def test_discovery_window(self):
         import tkinter as tk
         try:
