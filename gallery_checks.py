@@ -82,8 +82,8 @@ class Monitor:
             max(coalesce(g.due,unixepoch(updated)+120),
                 coalesce((SELECT due FROM gallery_checks WHERE job=''),0))
             FROM jobs JOIN releases r ON r.job=id LEFT JOIN gallery_checks g ON g.job=id
-            WHERE r.review=? AND state IN ('processing','check gallery')
-            AND receipt IS NOT NULL""",(number,)))
+            WHERE (? IS NULL OR r.review=?) AND state IN ('processing','check gallery')
+            AND receipt IS NOT NULL""",(number,number)))
 
     def due(self, db, now):
         rows = db.execute("""SELECT id,receipt,json_extract(plan,'$.modelVersionId'),

@@ -22,7 +22,7 @@ from review_ui import BG, CARD, GOLD, MINT, MUTED, WELL, INK, LINE, button, entr
 
 PAGES=("Dashboard","Discovery","Review","Publishing","Settings")
 SUPPORT_URL="https://ko-fi.com/mystic419"
-VERSION="0.1.0-preview.14"
+VERSION="1.0.0-rc.1"
 
 
 def inventory(db):
@@ -59,6 +59,40 @@ def theme(root):
     style.configure("TCombobox",background=LINE,arrowcolor=INK,padding=4)
 
 
+HOW_TO={
+    "Dashboard": (
+        "1. Check the latest scan and the counts for ready batches and issues.",
+        "2. Double-click a saved review to inspect its batches. Use Discovery to scan a new folder.",
+        "3. To catch older approvals, open Publishing, choose All reviews and click Select ready. Approval alone does not start a release.",
+        "4. Check recent activity for receipts. A processing post can take time to appear. Check the gallery before trying again."
+    ),
+    "Discovery": (
+        "1. Browse to your image folder. Choose whether to include subfolders and generate captions locally.",
+        "2. Pick scan days and a local time, then save settings. Stay signed in for scheduled scans. Enable catch-up to run a missed scan.",
+        "3. Use Run discovery now for a manual scan. Monitor shows progress. Public model lookups use metadata.",
+        "4. Open the resulting review to check captions and destinations. A scan never approves or publishes images."
+    ),
+    "Review": (
+        "1. Choose a review in the upper right. Inspect the destination gallery and images. Drag to reorder them and check the cover.",
+        "2. Edit the title and description. Save text keeps a draft. Resolve any warnings before approval.",
+        "3. Check Release schedule for this review. Approve & next adds a batch to the queue.",
+        "4. Go to Publishing to select and confirm posts. New approvals never join a running session automatically."
+    ),
+    "Publishing": (
+        "1. All reviews includes older approvals. Choose a single review to narrow the list. Select ready picks approved and deferred rows. Ctrl or Shift lets you adjust the selection.",
+        "2. Use queue times keeps existing times. Schedule selected sets a new start. Publish now starts as limits allow. Both replace times for selected rows, oldest review first.",
+        "3. Check the review numbers and totals. Use the saved key or uncheck it for a temporary key. Confirm only after checking the account. Original metadata is included.",
+        "4. Keep BatchDrop open and the PC awake. Pause all stops after the current post. Clear the pause and confirm a new selection to resume. Check uncertain posts on Civitai before retrying."
+    ),
+    "Settings": (
+        "1. Test your Civitai key before saving it in Windows Credential Manager. A temporary publishing key does not replace it.",
+        "2. For local captions, choose the CPU or NVIDIA runtime and download the model. Check the runtime before scanning.",
+        "3. Set the default local release time, group size, spacing, cooldown and missed-release policy. Save defaults applies to new schedules. Existing schedules keep their settings.",
+        "4. Choose whether closing hides BatchDrop in the tray. Use Discovery settings to change scan times."
+    )
+}
+
+
 class Desktop:
     def __init__(self,root,db,*,with_tray=False,start_in_tray=False):
         self.root,self.db=root,db
@@ -90,6 +124,10 @@ class Desktop:
             tab.configure(padx=10,pady=7)
             tab.pack(side="left",padx=2)
             self.tabs[name]=tab
+        help_link=button(top,"How To",self.how_to)
+        help_link.configure(fg=MINT,cursor="hand2",padx=6,pady=7,underline=0)
+        help_link.pack(side="left",padx=5)
+        root.bind("<F1>",self.how_to)
         self.picker=ttk.Combobox(top,width=14,state="readonly",font=("Segoe UI",10))
         self.picker.pack(side="right")
         self.picker.bind("<<ComboboxSelected>>",self.pick)
@@ -306,12 +344,6 @@ class Desktop:
         if self.editor and (switching or page!="Review") and not self.editor.discard():
             self.sync_picker()
             return
-        if switching and self.queue and self.queue.session:
-            self.sync_picker()
-            if self.reviews.selection()!=(str(self.number),):
-                self.reviews.selection_set(str(self.number))
-            self.flash("Pause or finish publishing before switching reviews.")
-            return
         if self.queue and (switching or page!="Publishing") and self.queue.pending:
             self.queue.cancel()
         if self.page=="Settings" and page!="Settings":
@@ -323,8 +355,6 @@ class Desktop:
             self.models.refresh()
         if switching:
             self.number=target
-            if self.queue:
-                self.queue.switch(target)
         self.sync_picker()
         if page in ("Review","Publishing") and not self.number:
             page="Discovery"
@@ -353,9 +383,18 @@ class Desktop:
         if self.page:
             self.frames[self.page].pack_forget()
         self.page=page
+        if page=="Publishing":
+            self.picker.pack_forget()
+        elif not self.picker.winfo_manager():
+            self.picker.pack(side="right")
         frame.pack(fill="both",expand=True)
         for name,tab in self.tabs.items():
             tab.configure(bg="#20413f" if name==page else WELL,fg=MINT if name==page else MUTED)
+
+    def how_to(self,event=None):
+        if self.page in HOW_TO:
+            messagebox.showinfo("How To  /  "+self.page,"\n\n".join(HOW_TO[self.page]),parent=self.root)
+        return "break"
 
     def about(self):
         dialog=getattr(self,"about_dialog",None)
@@ -619,7 +658,7 @@ class Desktop:
                 self.version=version
             active=self.queue and self.queue.session
             status="Publishing paused" if self.paused else (
-                f"Publishing session running   /   Review {self.number}" if active else "Publisher stopped")
+                "Publishing session running" if active else "Publisher stopped")
             self.indicator.configure(text=status,fg=GOLD if self.paused else MINT if active else MUTED)
             self.update_tray()
         except sqlite3.Error:

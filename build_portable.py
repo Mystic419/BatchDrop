@@ -30,7 +30,7 @@ Skip scheduled discovery for this temporary test. Disable any schedule before mo
 """
 
 
-FULL_NOTES = """BatchDrop | Windows x64 publishing preview | Mystic419
+FULL_NOTES = """BatchDrop | 1.0.0 RC1 | Windows x64 | Mystic419
 
 Extract the complete folder to a writable location and open Launch BatchDrop.cmd.
 No system Python, Node.js, or LM Studio installation is required.
@@ -50,7 +50,14 @@ The journal preserves captions, receipts and duplicate protection. It cannot
 recover original images. After restoring, check Civitai for newer posts and drafts
 before scanning or resuming. Older approvals may already have been published.
 
-This is a private testing build. Third-party notices are under app/python,
+Use How To or F1 on each tab. Publishing starts in All reviews. Select ready
+includes older approved and deferred batches. Check review IDs and account
+before confirming. Single-review filtering is available in Publishing.
+Use queue times preserves saved dates. Publish now and Schedule selected
+replace selected times starting with the oldest review. New approvals require
+a new selection. You can browse other reviews during publishing.
+
+This is a private release candidate. Third-party notices are under app/python,
 app/node and app/civitai-mcp-server. Support is optional at https://ko-fi.com/mystic419.
 """
 
@@ -103,7 +110,7 @@ def build(full=False):
         (root/"Test offline caption.cmd").write_text(prefix+'"python\\python.exe" -B offline_caption.py\npause\n',encoding="ascii")
         if full:
             (root/"Recheck gallery.cmd").write_text(prefix+'"python\\python.exe" -B gallery_checks.py\npause\n',encoding="ascii")
-        archive=Path(tmp)/("BatchDrop-Windows-x64-Preview-14.zip" if full else "BatchDrop-Windows-x64-Caption-Test.zip")
+        archive=Path(tmp)/("BatchDrop-Windows-x64-1.0.0-rc1.zip" if full else "BatchDrop-Windows-x64-Caption-Test.zip")
         with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=5) as z:
             for p in sorted(root.rglob("*")):
                 if p.is_file():

@@ -219,11 +219,13 @@ def schedule_smoke(restart, native):
             app.refresh()
             app.restore()
             root.update()
+            app.go('Review')
             for target in (other,number):
                 app.picker.current(list(app.items).index(target))
                 app.picker.event_generate("<<ComboboxSelected>>")
                 root.update()
-                assert not errors and app.number==q.number==target and not q.last_session
+                assert not errors and app.number==app.editor.number==target
+                assert q.number is None and q.last_session=={selected}
                 assert not q.session and not q.pending and len(calls)==2
             print("Review selector switched both ways after tray publishing",flush=True)
         app.cleanup_tray()
@@ -234,7 +236,7 @@ def schedule_smoke(restart, native):
 
 
 def test_zip(native=False):
-    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-Preview-14.zip"
+    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-1.0.0-rc1.zip"
     with tempfile.TemporaryDirectory(prefix="BatchDrop check ") as tmp:
         with zipfile.ZipFile(archive) as z:
             assert z.testzip() is None

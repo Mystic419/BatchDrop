@@ -339,6 +339,19 @@ def group_floor(db, number, wave, interval):
 
 def retime(db, number, allowed, start):
     """Inside the selection check transaction. Keep whole groups and all retry gates."""
+    if number is None:
+        # Preserve review-local waves, even when every review starts with wave 1.
+        groups={}
+        for review,job in db.execute("""SELECT review,job FROM releases JOIN jobs ON id=job
+                WHERE state IN ('approved','deferred') ORDER BY review,position"""):
+            if job in allowed:
+                groups.setdefault(review,set()).add(job)
+        if not groups or sum(map(len,groups.values()))!=len(allowed):
+            raise ValueError("Queue changed. Review the selection again.")
+        for review,jobs in groups.items():
+            last=retime(db,review,jobs,start)
+            start=last+settings(db,review)["interval"]*60
+        return last
     cfg = settings(db,number)
     validate(cfg)
     interval = cfg["interval"]*60
@@ -360,6 +373,7 @@ def retime(db, number, allowed, start):
         due = waves[wave]+interval
     db.executemany("UPDATE releases SET due=? WHERE job=?",
                    [(waves[wave],job) for job,wave,_ in rows])
+    return max(waves.values())
 
 
 def shift(db,number,due,delay,allowed):

@@ -1,4 +1,4 @@
-"""Supervised desktop publishing for one saved review."""
+"""Supervised desktop publishing for one or more saved reviews."""
 import asyncio
 from datetime import datetime, timedelta
 from contextlib import closing
@@ -34,14 +34,15 @@ class Post:
     kind: str
     version: int
     post_id: int | None
+    review: int
 
 
 def posts(db, number):
     rows = db.execute("""SELECT job,batch,wave,due,state,retry,note,
         json_array_length(plan,'$.images'),json_extract(plan,'$.title'),
         CASE WHEN json_extract(plan,'$.gallery') IS NULL THEN 'Checkpoint' ELSE 'LoRA' END,
-        json_extract(plan,'$.modelVersionId'),json_extract(receipt,'$.id')
-        FROM releases JOIN jobs ON id=job WHERE review=? ORDER BY due,position""",(number,))
+        json_extract(plan,'$.modelVersionId'),json_extract(receipt,'$.id'),review
+        FROM releases JOIN jobs ON id=job WHERE (? IS NULL OR review=?) ORDER BY due,review,position""",(number,number))
     return {row[0]:Post(*row) for row in rows}
 
 
@@ -87,7 +88,7 @@ class Session(threading.Thread):
 
 class QueueWindow:
     def __init__(self, owner, panel=None):
-        self.owner,self.db,self.number=owner,owner.db,owner.number
+        self.owner,self.db,self.number=owner,owner.db,None
         self.session=None
         self.pending=()
         self.timer=self.notice_timer=None
@@ -98,13 +99,13 @@ class QueueWindow:
         w=self.win=panel if panel is not None else tk.Toplevel(owner.root)
         w.configure(bg=BG,padx=16,pady=14)
         if panel is None:
-            w.title(f"BatchDrop   /   Publishing queue   /   Review {self.number}")
+            w.title(f"BatchDrop   /   Publishing queue   /   All reviews")
             w.geometry(f"{min(1100,w.winfo_screenwidth()-50)}x{min(700,w.winfo_screenheight()-85)}")
             w.minsize(900,540)
             w.protocol("WM_DELETE_WINDOW",self.close)
         header=tk.Frame(w,bg=BG)
         header.pack(fill="x")
-        self.heading=label(header,f"Publishing queue   /   Review {self.number}",16,MINT,True)
+        self.heading=label(header,f"Publishing queue   /   All reviews",16,MINT,True)
         self.heading.pack(side="left")
         self.pause=button(header,"Pause all",self.toggle_pause)
         self.pause.pack(side="right")
@@ -124,8 +125,9 @@ class QueueWindow:
         self.notice.pack(side="bottom",fill="x",pady=(5,0))
         self.actions=tk.Frame(bottom,bg=CARD)
         self.actions.pack(fill="x")
-        self.group=ttk.Combobox(self.actions,state="readonly",width=15,values=["All groups"])
+        self.group=ttk.Combobox(self.actions,state="readonly",width=15,values=["All reviews"])
         self.group.current(0)
+        self.group.bind("<<ComboboxSelected>>",self.change_scope)
         self.group.pack(side="left",padx=(0,8),ipady=5)
         self.select=button(self.actions,"Select ready",self.select_ready)
         self.select.pack(side="left")
@@ -153,9 +155,9 @@ class QueueWindow:
                             command=self.key_mode,bg=CARD,fg=INK,selectcolor=WELL,
                             activebackground=CARD,activeforeground=MINT,font=("Segoe UI",10))
         self.saved_choice.pack(side="left")
-        label(self.form,"Session key").pack(side="left",padx=(8,0))
+        label(self.form,"Temporary key (alt account)").pack(side="left",padx=(8,0))
         self.secret=entry(self.form)
-        self.secret.configure(show="*",exportselection=False,width=24)
+        self.secret.configure(disabledbackground="#424b55",disabledforeground=MUTED,show="*",exportselection=False,width=24)
         self.secret.pack(side="left",ipady=5,padx=8)
         self.restore_key_mode()
         self.publish=button(self.form,"Start public release",self.start,True)
@@ -169,8 +171,8 @@ class QueueWindow:
         self.detail.pack(side="left",fill="x",expand=True)
         table=tk.Frame(w,bg=WELL)
         table.pack(fill="both",expand=True)
-        cols=[("Batch",55),("Group",55),("Local release",147),("Images",58),
-              ("Title",170),("Gallery version",158),("Status",110),("Post",106)]
+        cols=[("Review",60),("Batch",55),("Group",55),("Local release",147),("Images",58),
+              ("Title",130),("Gallery version",158),("Status",110),("Post",106)]
         self.tree=ttk.Treeview(table,columns=[k for k,_ in cols],show="headings",selectmode="extended")
         self.tree.tag_configure("scheduled",foreground=MINT)
         for k,width in cols:
@@ -192,15 +194,15 @@ class QueueWindow:
         self.tree.bind("<Double-Button-1>",self.suppress_repeat)
         self.poll()
 
-    def switch(self,number):
-        if self.session:
-            raise ValueError("Finish or pause the current session before switching reviews.")
-        self.cancel()
+    def change_scope(self, event=None):
+        if self.session or self.pending:
+            return
+        value=self.group.get()
+        self.number=None if value=="All reviews" else int(value.split()[1])
+        self.tree.selection_remove(*self.tree.selection())
         self.notify()
         self.last_session=frozenset()
-        self.number=number
-        self.group.current(0)
-        self.heading.configure(text=f"Publishing queue   /   Review {number}")
+        self.heading.configure(text=f"Publishing queue   /   {value}")
         self.refresh()
 
     def notify(self,text=""):
@@ -245,7 +247,7 @@ class QueueWindow:
                 self.tree.insert("","end",iid=job)
             self.tree.move(job,"",index)
             state="scheduled" if self.session and job in self.last_session and p.state=="approved" else p.state
-            self.tree.item(job,values=(p.batch,p.wave,s.local_time(p.due),p.count,p.title,
+            self.tree.item(job,values=(p.review,p.batch,p.wave,s.local_time(p.due),p.count,p.title,
                             f"{p.kind} / {p.version}",state,
                             f"{p.post_id} ↗" if batchdrop.positive(p.post_id) else ""),tags=(state,))
         monitor=getattr(self.owner,"gallery_monitor",None)
@@ -271,25 +273,25 @@ class QueueWindow:
         issue=blocked or next((p for p in rows.values() if p.state=="held"),None) or next(
             (p for p in rows.values() if p.state=="set aside"),None)
         if issue and not self.session and not self.pending and self.tree.selection()!=(issue.job,):
-            self.problem.configure(text=f"Batch {issue.batch} ({issue.state})   /   "+s.recovery(self.db,self.number,issue.batch))
+            self.problem.configure(text=f"Review {issue.review}, batch {issue.batch} ({issue.state})   /   "+s.recovery(self.db,issue.review,issue.batch))
             if not self.problem.winfo_manager():
                 self.problem.pack(before=self.bottom,fill="x",pady=(0,6))
         else:
             self.problem.pack_forget()
         if blocked and not self.session:
-            status=f"Publishing blocked. Select batch {blocked.batch} alone to review the problem."
+            status=f"Publishing blocked. Select review {blocked.review}, batch {blocked.batch} alone to review the problem."
         elif paused:
             status="All queues paused after the current post. Clearing the pause requires a separate start."
         elif active:
-            status=f"Batch {active.batch}   /   {active.state}"
+            status=f"Review {active.review}, batch {active.batch}   /   {active.state}"
         elif waiting:
             p=waiting[0]
-            floor=s.group_floor(self.db,self.number,p.wave,s.settings(self.db,self.number)["interval"]*60)
+            floor=s.group_floor(self.db,p.review,p.wave,s.settings(self.db,p.review)["interval"]*60)
             when=max(p.due,p.retry,until,floor)
             seconds=max(0,int(when-time.time()))
             countdown=f"{seconds//3600}h {(seconds//60)%60:02}m" if seconds>=3600 else f"{seconds//60}m {seconds%60:02}s"
             timing=f"{s.local_time(when)} local ({countdown})" if seconds else "due now"
-            status=(f"Running   /   Next eligible batch {p.batch}   /   {timing}" if self.session else
+            status=(f"Running   /   Next: review {p.review}, batch {p.batch}   /   {timing}" if self.session else
                     "Stopped. Select approved batches, choose a release option and confirm to start.")
         elif self.session:
             status="Finishing session"
@@ -310,18 +312,21 @@ class QueueWindow:
             done=sum(rows[j].state in gcards.ACK for j in self.last_session if j in rows)
             status=f"Session ended   /   {done} of {len(self.last_session)} acknowledged   /   "+status
         self.status.configure(text=status,fg=GOLD if paused or held else MINT if self.session else MUTED)
-        groups=["All groups",*(f"Group {i}" for i in sorted({p.wave for p in ready}))]
+        reviews={row[0] for row in self.db.execute("SELECT DISTINCT review FROM releases")}
+        if self.number is not None:
+            reviews.add(self.number)  # Never broaden a user's filter automatically.
+        groups=["All reviews",*(f"Review {n}" for n in sorted(reviews,reverse=True))]
         if tuple(groups)!=tuple(self.group["values"]):
             self.group.configure(values=groups)
-            if self.group.get() not in groups:
-                self.group.current(0)
+        self.group.configure(state="disabled" if self.session or self.pending else "readonly")
         self.select.configure(state="normal" if ready and not self.session else "disabled")
         self.selected()
 
     def selected(self,*_):
         picked=[self.rows[j] for j in self.tree.selection() if j in self.rows]
+        reviews=len({p.review for p in picked})
         images=sum(p.count for p in picked)
-        self.total.configure(text=f"{len(picked)} post{'s' if len(picked)!=1 else ''}   /   {images} image{'s' if images!=1 else ''} selected")
+        self.total.configure(text=f"{reviews} review{'s' if reviews!=1 else ''}   /   {len(picked)} post{'s' if len(picked)!=1 else ''}   /   {images} image{'s' if images!=1 else ''} selected")
         valid=picked and all(p.state in READY for p in picked)
         for control in (self.review,self.later,self.now):
             control.configure(state="normal" if valid and not self.session and not self.paused else "disabled")
@@ -335,14 +340,14 @@ class QueueWindow:
                 self.verify_target=None
                 self.isolate_target=p
                 self.verify.configure(text="Set aside",state="disabled" if self.session or self.pending else "normal")
-                self.detail.configure(text=f"Batch {p.batch}   /   "+s.recovery(self.db,self.number,p.batch))
+                self.detail.configure(text=f"Review {p.review}, batch {p.batch}   /   "+s.recovery(self.db,p.review,p.batch))
                 return
         can_verify=(p and batchdrop.positive(p.post_id) and p.state in (*gcards.PENDING,gcards.MANUAL))
         self.verify.configure(text="Resume checks" if p and p.state==gcards.MANUAL else "Mark as verified",
                               state="normal" if can_verify else "disabled")
         self.verify_target=p if can_verify else None
         if p and p.state in s.ATTENTION:
-            self.detail.configure(text=f"Batch {p.batch}   /   "+s.recovery(self.db,self.number,p.batch))
+            self.detail.configure(text=f"Review {p.review}, batch {p.batch}   /   "+s.recovery(self.db,p.review,p.batch))
             return
         timing="  "+self.check_label(self.check_times[p.job]) if p and p.job in self.check_times else ""
         self.detail.configure(text=(f"{p.title}   /   {gcards.HELP.get(p.state,p.note or p.state)}{timing}" if p else
@@ -354,9 +359,9 @@ class QueueWindow:
             if self.session or self.pending or self.tree.selection()!=(p.job,):
                 return
             try:
-                s.set_aside(self.db,p.job,self.number,p.batch)
+                s.set_aside(self.db,p.job,p.review,p.batch)
                 self.tree.selection_remove(p.job)
-                self.notify(f"Batch {p.batch} set aside. Select ready to continue.")
+                self.notify(f"Review {p.review}, batch {p.batch} set aside. Select ready to continue.")
             except ValueError as exc:
                 self.notify(str(exc))
             except sqlite3.Error:
@@ -413,8 +418,9 @@ class QueueWindow:
                 self.notify("Could not open the default browser.")
 
     def select_ready(self):
-        scope=self.group.get()
-        jobs=[j for j,p in self.rows.items() if p.state in READY and scope in ("All groups",f"Group {p.wave}")]
+        if self.pending or self.session:
+            return
+        jobs=[j for j,p in self.rows.items() if p.state in READY]
         self.tree.selection_set(jobs)
         if jobs:
             self.tree.see(jobs[0])
@@ -443,7 +449,13 @@ class QueueWindow:
         self.form.pack(fill="x")
         self.tree.configure(selectmode="none")
         first=s.local_time(min(p.due for p in picked))
-        cfg=s.settings(self.db,self.number)
+        numbers=sorted({p.review for p in picked})
+        source=("review " if len(numbers)==1 else "reviews ")+", ".join(map(str,numbers[:8]))
+        if len(numbers)>8:
+            source+=f" and {len(numbers)-8} more"
+        cfg=s.settings(self.db,numbers[0])
+        pacing=(f"Groups {cfg['interval']} min apart. Pause {cfg['pause']}s every {cfg['cycle']} posts."
+                if len(numbers)==1 else "Each review keeps its pacing and missed-release rules.")
         timing=f"First release {first} local. Overdue posts may start immediately."
         self.publish.configure(text="Start public release")
         if mode=="later":
@@ -461,8 +473,7 @@ class QueueWindow:
             timing="Replace selected times and start as soon as limits allow."
             self.publish.configure(text="Confirm publish now")
         self.warning.configure(text=f"Publish {len(picked)} post{'s' if len(picked)!=1 else ''} ({sum(p.count for p in picked)} originals with metadata) "
-            f"from review {self.number} to Civitai. {timing} "
-            f"Groups {cfg['interval']} min apart. Pause {cfg['pause']}s every {cfg['cycle']} posts. Account limits apply.")
+            f"from {source} to Civitai. {timing} {pacing} Account limits apply.")
         (self.when if mode=="later" else self.saved_choice if self.use_saved.get() else self.secret).focus_set()
 
     def restore_key_mode(self):
