@@ -1,16 +1,20 @@
-# BatchDrop — Intelligent Image Publishing
+# BatchDrop
 
-*Spend your time creating, not uploading.*
+Organize AI-generated images into batches, review captions and publish selected posts to Civitai model galleries. BatchDrop is a free, independent Windows x64 app by [Mystic419](https://github.com/Mystic419).
 
-Windows desktop review and supervised publishing pilot
+[Download BatchDrop 1.0.0](https://github.com/Mystic419/BatchDrop/releases/download/v1.0.0/BatchDrop-Windows-x64-1.0.0.zip) | [Release notes](RELEASE_NOTES.md) | [MIT license](LICENSE) | [Third-party software](THIRD_PARTY.md) | [Support development](https://ko-fi.com/mystic419)
 
-## Windows x64 release candidate 1
+## First run
 
-Choose **How To** or press **F1** for help with the current tab.
+1. Extract the entire **BatchDrop-Windows-x64-1.0.0.zip** into a writable folder. Double-click **Launch BatchDrop.cmd**. Python, Node.js and the Civitai MCP server are included.
+2. In **Discovery**, select a small folder of finished images. For manual titles and descriptions, clear **Generate local captions**. For automatic captions, install the optional runtime and model in **Settings** first.
+3. Choose **Save settings**, then **Run discovery now**. Discovery can look up model hashes and version IDs on Civitai. It never uploads images.
+4. In **Review**, check each image and its destination. Drag your preferred cover to the first position. Edit the text and approve only the batches you want to post.
+5. Open **Publishing**. For a first test, select a single approved batch. **Select ready** includes older approvals across **All reviews** unless you narrow the filter. Check the account, batch count and timing before confirming.
 
-Extract the entire **BatchDrop-Windows-x64-1.0.0-rc1.zip** into a writable folder. Close any other running copy and double-click **Launch BatchDrop.cmd**. The preview includes its own Python, Node.js and bundled Civitai MCP server. Caption models and llama.cpp remain optional downloads in Settings. The full preview shares the source app's current-user journal, scheduled task name and Windows credential. Disable startup and scheduled discovery before moving the folder. Running two copies against the same journal is discouraged.
+**Publishing sends the original files and their embedded metadata to Civitai.** Check prompts, paths and EXIF data first. Approval alone does not start publishing. Keep the PC awake and BatchDrop running until the session ends.
 
-**This build can publish real posts.** Check image order, gallery, text and embedded metadata before approval. Publishing requires a separate confirmation. Dashboard → About shows the version and optional [Ko-fi support page](https://ko-fi.com/mystic419). The browser opens only on request.
+Choose **How To** or press **F1** on any tab. Use **Dashboard** > **About** for the version and optional support link. Run one copy at a time. Disable startup and scheduled discovery before moving the installation folder.
 
 ### Back up before upgrading or deleting originals
 
@@ -22,21 +26,9 @@ The full Windows app stores its journal at **`%LOCALAPPDATA%\BatchDrop\pilot.sql
 
 **Restoring an older backup can cause duplicate uploads.** Stop BatchDrop and Discovery first. Preserve the current journal separately. Restore the matching folder as a unit without mixing SQLite files from different dates. Before starting Discovery or publishing, compare recent Civitai posts and drafts with local history, including anything in progress at backup time. An old snapshot may still show a published batch as approved or lack its reservation entirely. Leave uncertain batches out of the selection until reconciled. Prefer the newest intact journal.
 
-### Developer build and local verification
-
-Use a clean build environment with standard Windows x64 CPython 3.14.2 including Tk. Install the pins in `requirements.txt` and `portable-requirements.txt`. Use Node.js 24.13.0 Windows x64 and a trusted checkout of [Civitai MCP](https://github.com/civitai/civitai-mcp-server/tree/2f2bd7472e83ee20e37687a9c51039034d44fb61) under `civitai-mcp-server`. Reproduce the hoisted dependencies with pnpm 10.28.1 using `pnpm install --frozen-lockfile --node-linker=hoisted` and run `pnpm build` in that checkout. The build verifies the pinned Node, esbuild 0.28.0 and server bundle checksums. Recheck pinned versions and third-party licenses before public release.
-
-Run `python build_portable.py --full` then `python check_portable.py`. The latter executes the trusted ZIP in a temporary directory with an isolated search path and a loopback HTTP mock. It supplies only synthetic image data. The schedule test then uses the bundled interpreter, two synthetic approvals and a mock publisher. It waits for the next local minute, verifies only the selected image was sent, and starts a second process to check that the other approval stays idle. The default test mocks the Windows notification icon. Run `python check_portable.py --native-tray` in a fresh interactive Windows profile with a working notification area for the native tray check. Both modes use a disposable app profile. No real account is required. This is a private test package.
-
-## Portable caption test for Windows x64
-
-Run `python build_portable.py` from a standard Windows x64 CPython 3.14 installation with Tk and the pinned Pillow version. The ZIP in `dist` contains an isolated interpreter and a caption-only desktop build. Extract everything to a writable directory and open **Launch BatchDrop.cmd**. In Settings get the CPU runtime and download the model. Then run **Test offline caption.cmd** to generate one caption from synthetic shapes. No image files or account are required.
-
-This test build omits the publishing dependencies and hides API key controls. Its separate journal is under `%LOCALAPPDATA%\BatchDropTest`. Use manual discovery only during portable testing so the Windows schedule stays unchanged.
-
 ## Open the desktop app
 
-Double-click **Launch BatchDrop.cmd** in the project folder. It starts the installed Python 3.14 windowed runtime on this PC and falls back to pythonw.exe on PATH if that install is absent. It does not change Windows file associations. BatchDrop.pyw can also be opened with the working Python 3.14 interpreter. A terminal fallback is `python desktop.py`. All three use the same local journal.
+For the ZIP, use the included launcher. For a source checkout, double-click **Launch BatchDrop.cmd** in the project folder. It starts the installed Python 3.14 windowed runtime on this PC and falls back to pythonw.exe on PATH if that install is absent. It does not change Windows file associations. BatchDrop.pyw can also be opened with the working Python 3.14 interpreter. A terminal fallback is `python desktop.py`. All three use the same local journal.
 
 - **Dashboard** shows totals across reviews, the latest discovery result, saved reviews and recent activity. Select a review in the list or use the selector in the upper right. Double-click a review to edit it, or a receipt in Recent activity to open its Civitai post. The allowance is a saved snapshot.
 - **Discovery** configures the folder and schedule. Run a scan manually or open the compact monitor. New reviews appear in the selector. No review is required to start here.
@@ -75,7 +67,7 @@ Setup checks SHA-256 before unpacking, tests the staged server and installs into
 
 ## Civitai API key
 
-Open **Settings** in the desktop app. The status shows whether this Windows user has saved a key. The masked field starts empty. Session keys from older versions were never saved.
+Create a Civitai API key with **Media & Posts** write permission. Keep the key private. Open **Settings** in the desktop app. The status shows whether this Windows user has saved a key. The masked field starts empty. Session keys from older versions were never saved.
 
 - **Test connection** checks the entered key, or the saved key if the field is blank. It reads Civitai posting allowances without uploading anything. A successful read alone does not guarantee posting permissions.
 - **Save key** stores one optional generic credential in Windows Credential Manager for this user on this PC. The target is `BatchDrop/civitai.red`. The Windows integration requires pywin32. There is no plaintext fallback.
@@ -163,7 +155,7 @@ python batchdrop.py reviews
 python batchdrop.py review 1
 ```
 
-Each preparation creates a new local snapshot in the pilot SQLite database. Scanning reads originals without editing or uploading them. The default sends checkpoint hashes, LoRA hashes and explicit LoRA version IDs to public civitai.red endpoints. Verified matches are cached for seven days. Use `--offline` for cache-only operation. Omit `--recursive` to scan one directory. Use `--seconds 60` to change the default 30-second window measured from the first file in each group.
+Each preparation creates a new local snapshot in the local SQLite database. Scanning reads originals without editing or uploading them. The default sends checkpoint hashes, LoRA hashes and explicit LoRA version IDs to public civitai.red endpoints. Verified matches are cached for seven days. Use `--offline` for cache-only operation. Omit `--recursive` to scan one directory. Use `--seconds 60` to change the default 30-second window measured from the first file in each group.
 
 The scanner compares complete MOSS parameter fingerprints within each folder. Unrecognized images stay separate. Review repeated runs, conflicting resources, skipped files and every proposed destination. Identical parameters in rapid consecutive runs can merge. A short hash is a candidate match. No review constitutes approval. Duplicate checks use exact file bytes in the active review and current local upload history, including uncertain writes. Earlier manual Civitai uploads outside this database cannot be detected.
 
@@ -219,7 +211,7 @@ Edit caption_instructions.txt or pass `--instructions path.txt` (UTF-8, up to 30
 
 Run `python batchdrop.py scan samples` to suggest groups in one folder without IDs or credentials. The scanner compares identical MOSS parameters within 30 seconds of the first file's modification time. Unrecognized files stay separate. Duplicate flags refer to identical file bytes within this scan. Review every suggestion, especially repeated runs. A checkpoint hash is a hint only.
 
-Extract the files into D:\antigravity\batchdrop. Open PowerShell there. The preview needs Python and Pillow. The test suite also needs the Python MCP SDK and Node 20+. Tested locally with Python 3.14 and Node 24. Use a dedicated environment if installing dependencies.
+Open PowerShell in the source folder. The command line requires Python and Pillow. The test suite also needs the Python MCP SDK and Node 20+. Tested locally with Python 3.14 and Node 24. Use a dedicated environment if installing dependencies.
 
 ```powershell
 python -m venv .venv
@@ -234,7 +226,7 @@ $batch = @('--model','897413','--version','3461841','--title','Example','--descr
 .\.venv\Scripts\python.exe batchdrop.py preview @batch
 ```
 
-Preview never contacts Civitai. It reports paths, dimensions, hashes, metadata keys and selected JSON hints. Confirm the version yourself. Resource hints can include LoRAs or secondary models. The pilot accepts 1–5 still PNG, JPEG or WebP files up to 10 MiB and 40 MP each. These are pilot caps. Image data and metadata stay intact, including any private prompts, workflow paths and EXIF information.
+Preview never contacts Civitai. It reports paths, dimensions, hashes, metadata keys and selected JSON hints. Confirm the version yourself. Resource hints can include LoRAs or secondary models. BatchDrop accepts 1–5 still PNG, JPEG or WebP files up to 10 MiB and 40 MP each. Image data and metadata stay intact, including any private prompts, workflow paths and EXIF information.
 
 ## Supervised validation only
 
@@ -243,9 +235,23 @@ With approval, run `python batchdrop.py limits` for one authenticated read of po
 Run `python batchdrop.py target 897413 3461841 6521ad07be` for the Big Love sample check. Only the version ID goes to the public .red API. The model ID and short hash are compared locally. A match does not prove gallery placement.
 
 - Replacing preview with check performs a public model lookup and one authenticated limits read. Enter the key only at the hidden local prompt. No saved credentials. A failed public lookup blocks writes.
-- Draft and publish are separate real write commands. Each requires --server pointing to a trusted, independently built [official Civitai MCP server](https://github.com/civitai/civitai-mcp-server) dist/index.js and an exact interactive confirmation. Follow the upstream pnpm install and pnpm build steps in a separate checkout. Do not run an untrusted build. The child receives the key via its environment. The source checkout excludes the server. The full portable preview includes its own bundled server.
+- Draft and publish are separate real write commands. Each requires --server pointing to a trusted, independently built [official Civitai MCP server](https://github.com/civitai/civitai-mcp-server) dist/index.js and an exact interactive confirmation. Follow the upstream pnpm install and pnpm build steps in a separate checkout. Do not run an untrusted build. The child receives the key via its environment. The source checkout excludes the server. The full Windows package includes its own bundled server.
 - The draft command uploads privately. The publish command creates a new public post immediately. Never run publish on a batch already submitted as a draft. After separate publication approval, use `python batchdrop.py publish-draft POST_ID` on the same PC and Windows account that created the draft. Confirm it is still unpublished first. This uses the saved draft receipt and local official server, checks allowance before and after publication, and checks the public gallery. Never retry an uncertain publication. Afterward, verify can use the original draft receipt to check the public gallery without changing local state or uploading again.
 - Run python batchdrop.py history for local receipts. Run python batchdrop.py verify POST_ID for a public version feed check after processing. Check the website separately.
 - Keep %LOCALAPPDATA%\BatchDrop\pilot.sqlite3 private. It contains paths, descriptions, hashes and remote IDs. Any reserved hash blocks another submission across restarts. If interrupted, check Civitai and history before proceeding. No automatic retries or unlocks.
 
-See API_VALIDATION.md for findings and DEVELOPMENT_STATUS.md for remaining work.
+
+
+## Building from source
+
+### Developer build and local verification
+
+Use a clean build environment with standard Windows x64 CPython 3.14.2 including Tk. Install the pins in `requirements.txt` and `portable-requirements.txt`. Use Node.js 24.13.0 Windows x64 and a trusted checkout of [Civitai MCP](https://github.com/civitai/civitai-mcp-server/tree/2f2bd7472e83ee20e37687a9c51039034d44fb61) under `civitai-mcp-server`. Reproduce the hoisted dependencies with pnpm 10.28.1 using `pnpm install --frozen-lockfile --node-linker=hoisted` and run `pnpm build` in that checkout. The build verifies the pinned Node, esbuild 0.28.0 and server bundle checksums. Recheck pinned versions and third-party licenses before public release.
+
+Run `python build_portable.py --full` then `python check_portable.py`. The latter executes the trusted ZIP in a temporary directory with an isolated search path and a loopback HTTP mock. It supplies only synthetic image data. The schedule test then uses the bundled interpreter, two synthetic approvals and a mock publisher. It waits for the next local minute, verifies only the selected image was sent, and starts a second process to check that the other approval stays idle. The default test mocks the Windows notification icon. Run `python check_portable.py --native-tray` in a fresh interactive Windows profile with a working notification area for the native tray check. Both modes use a disposable app profile. No real account is required.
+
+## Portable caption test for Windows x64
+
+Run `python build_portable.py` from a standard Windows x64 CPython 3.14 installation with Tk and the pinned Pillow version. The ZIP in `dist` contains an isolated interpreter and a caption-only desktop build. Extract everything to a writable directory and open **Launch BatchDrop.cmd**. In Settings get the CPU runtime and download the model. Then run **Test offline caption.cmd** to generate one caption from synthetic shapes. No image files or account are required.
+
+This test build omits the publishing dependencies and hides API key controls. Its separate journal is under `%LOCALAPPDATA%\BatchDropTest`. Use manual discovery only during portable testing so the Windows schedule stays unchanged.

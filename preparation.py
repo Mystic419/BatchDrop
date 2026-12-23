@@ -222,7 +222,7 @@ def assess(db, data):
         if any(len(runs.get(sig, ())) > 1 for sig in signatures):
             flags.append("parameters repeated in another batch")
         if len(g["members"]) > 5:
-            flags.append("above pilot size")
+            flags.append("more than 5 images")
         destination = next(iter(targets)) if len(targets) == 1 and not any(
             w in flags for w in ("unresolved checkpoint", "conflicting model IDs", "ambiguous resources")) else None
         if g.get("gallery"):

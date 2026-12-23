@@ -1,4 +1,4 @@
-"""Run from source against a freshly built, trusted preview ZIP. No external service."""
+"""Run from source against a freshly built, trusted release ZIP. No external service."""
 from pathlib import Path
 import os
 import subprocess
@@ -18,6 +18,7 @@ def smoke():
     from PIL import Image
     import batchdrop as b
     import desktop, win32cred, win32gui, pywintypes
+    assert desktop.VERSION=="1.0.0"
     assert b.PORTABLE and not b.CAPTION_TEST
     assert all(Path(p).resolve().is_relative_to(Path.cwd()) for p in sys.path)
     db=b.journal(":memory:")
@@ -236,11 +237,30 @@ def schedule_smoke(restart, native):
 
 
 def test_zip(native=False):
-    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-1.0.0-rc1.zip"
+    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-1.0.0.zip"
     with tempfile.TemporaryDirectory(prefix="BatchDrop check ") as tmp:
         with zipfile.ZipFile(archive) as z:
             assert z.testzip() is None
-            assert not any(n.endswith((".sqlite3",".db",".env",".gguf",".log",".pyc",".pem.key")) for n in z.namelist())
+            names=z.namelist()
+            assert len(names)==len(set(names))
+            import certifi
+            for n in names:
+                if n=="BatchDrop/app/python/certifi/cacert.pem":
+                    # This is the pinned dependency's public CA bundle.
+                    assert z.read(n)==Path(certifi.where()).read_bytes()
+                    assert b"PRIVATE KEY" not in z.read(n)
+                    continue
+                p=Path(n)
+                assert n.startswith("BatchDrop/") and ".." not in p.parts and ":" not in n
+                assert not p.name.lower().startswith(".env")
+                assert not n.lower().endswith((".sqlite3",".db",".gguf",".log",".pyc",".pem",".key"))
+                assert not set(p.parts).intersection({".git",".workspace","samples","local-ai","private-backups"})
+            for doc in ("LICENSE","README.md","RELEASE_NOTES.md","THIRD_PARTY.md"):
+                assert z.read("BatchDrop/"+doc)==Path(__file__).with_name(doc).read_bytes()
+            for n in ("python/LICENSE.txt","python/pywin32-license.txt","node/LICENSE.txt",
+                      "civitai-mcp-server/LICENSE","civitai-mcp-server/NOTICES.txt",
+                      "python/pillow-12.1.1.dist-info/licenses/LICENSE"):
+                assert z.getinfo("BatchDrop/app/"+n).file_size>0
             z.extractall(tmp)
         app=Path(tmp)/"BatchDrop/app"
         env={k:os.environ[k] for k in ("SystemRoot","TEMP","TMP","WINDIR","COMSPEC")}

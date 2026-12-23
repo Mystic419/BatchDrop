@@ -1,4 +1,4 @@
-"""Build the Windows x64 caption test or full private publishing preview."""
+"""Build the Windows x64 caption test or full Windows release."""
 import argparse
 from pathlib import Path
 import hashlib
@@ -30,7 +30,7 @@ Skip scheduled discovery for this temporary test. Disable any schedule before mo
 """
 
 
-FULL_NOTES = """BatchDrop | 1.0.0 RC1 | Windows x64 | Mystic419
+FULL_NOTES = """BatchDrop | 1.0.0 | Windows x64 | Mystic419
 
 Extract the complete folder to a writable location and open Launch BatchDrop.cmd.
 No system Python, Node.js, or LM Studio installation is required.
@@ -57,7 +57,8 @@ Use queue times preserves saved dates. Publish now and Schedule selected
 replace selected times starting with the oldest review. New approvals require
 a new selection. You can browse other reviews during publishing.
 
-This is a private release candidate. Third-party notices are under app/python,
+See README.md for the full guide and THIRD_PARTY.md for license details.
+Third-party notices are under app/python,
 app/node and app/civitai-mcp-server. Support is optional at https://ko-fi.com/mystic419.
 """
 
@@ -81,6 +82,8 @@ def build(full=False):
         (pkg/("PORTABLE" if full else "CAPTION_TEST")).touch()
         (root/"START HERE.txt").write_text(FULL_NOTES if full else NOTES,encoding="utf-8")
         if full:
+            for doc in ("LICENSE","THIRD_PARTY.md","RELEASE_NOTES.md","README.md"):
+                shutil.copyfile(ROOT/doc,root/doc)
             import package_publisher
             package_publisher.python_packages(runtime)
             package_publisher.package_server(pkg,Path(tmp))
@@ -110,7 +113,7 @@ def build(full=False):
         (root/"Test offline caption.cmd").write_text(prefix+'"python\\python.exe" -B offline_caption.py\npause\n',encoding="ascii")
         if full:
             (root/"Recheck gallery.cmd").write_text(prefix+'"python\\python.exe" -B gallery_checks.py\npause\n',encoding="ascii")
-        archive=Path(tmp)/("BatchDrop-Windows-x64-1.0.0-rc1.zip" if full else "BatchDrop-Windows-x64-Caption-Test.zip")
+        archive=Path(tmp)/("BatchDrop-Windows-x64-1.0.0.zip" if full else "BatchDrop-Windows-x64-Caption-Test.zip")
         with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=5) as z:
             for p in sorted(root.rglob("*")):
                 if p.is_file():

@@ -124,7 +124,7 @@ def lora_hints(raw, found):
 def inspect_image(path):
     with path.open("rb") as f:
         data = f.read(MAX_BYTES + 1)
-    require(len(data) <= MAX_BYTES, "Image exceeds the pilot's 10 MiB cap.")
+    require(len(data) <= MAX_BYTES, "Image exceeds the 10 MiB limit.")
     with warnings.catch_warnings():
         warnings.simplefilter("error", Image.DecompressionBombWarning)
         with Image.open(io.BytesIO(data), formats=["PNG", "JPEG", "WEBP"]) as im:
@@ -175,7 +175,7 @@ def scan(folder):
 
 
 def prepare(paths, model, version, title, description):
-    require(1 <= len(paths) <= 5, "Choose one pilot batch of 1 to 5 files.")
+    require(1 <= len(paths) <= 5, "Choose one batch of 1 to 5 files.")
     require(positive(model) and positive(version) and title.strip(), "Provide IDs and a title.")
     images = [inspect_image(p) for p in paths]
     require(len({i["sha256"] for i in images}) == len(images), "Duplicate image content.")
