@@ -112,6 +112,8 @@ class MultiReview(unittest.TestCase):
             for page in desktop.PAGES:
                 desktop.Desktop.how_to(SimpleNamespace(root=None,page=page))
                 self.assertIn(page,popup.call_args.args[0])
+                if page=="Discovery":
+                    self.assertIn("Run missed scan when available",popup.call_args.args[1])
             self.assertEqual(popup.call_count,5)
 
     def test_no_allowance(self):

@@ -68,7 +68,7 @@ HOW_TO={
     ),
     "Discovery": (
         "1. Browse to your image folder. Choose whether to include subfolders and generate captions locally.",
-        "2. Pick scan days and a local time, then save settings. Stay signed in for scheduled scans. Enable catch-up to run a missed scan.",
+        "2. Check “Enable scheduled discovery” and choose the days and local time. To let Windows run a missed scan later if your PC was off or asleep, check “Run missed scan when available”. Click “Save settings” and stay signed in.",
         "3. Use Run discovery now for a manual scan. Monitor shows progress. Public model lookups use metadata.",
         "4. Open the resulting review to check captions and destinations. A scan never approves or publishes images."
     ),
