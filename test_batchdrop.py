@@ -35,6 +35,16 @@ class Pilot(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.calls = []
 
+    def test_post_image_limit(self):
+        files=[]
+        for i in range(21):
+            path=self.root/f"large{i}.png"
+            Image.new("RGB",(4,4),(i,2,3)).save(path)
+            files.append(path)
+        self.assertEqual(len(b.prepare(files[:20],7,42,"Full","Test")["images"]),20)
+        with self.assertRaises(b.Stop):
+            b.prepare(files,7,42,"Over","Test")
+
     def test_scan_parameters(self):
         for i, (prompt, seconds) in enumerate([("private", 0), ("private", 1),
                                                ("changed", 2), ("changed", 35)]):

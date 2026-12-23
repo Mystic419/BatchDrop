@@ -229,6 +229,217 @@ class QueueTests(unittest.TestCase):
         self.addCleanup(self.db.close)
         s.schema(self.db)
 
+    def plain_review(self, formats=("png",)):
+        for n,fmt in enumerate(formats):
+            Image.new("RGB",(8,8),(10*n,20,30)).save(self.folder/f"plain{n}.{fmt}")
+        self.data=p.discover(self.folder,b.inspect_image,timestamp_seconds=0)
+        self.number=p.resolve(self.db,self.data,self.fail)
+        s.configure(self.db,self.number,self.cfg)
+
+    def test_general_formats_merge_order_lock_and_receipt(self):
+        import base64, gallery_checks, queue_ui, review_ui
+        root=self.window_root()
+        self.plain_review(("png","jpg","webp"))
+        self.assertEqual([(d,w) for _,d,w in p.assess(self.db,self.data)],[(p.GENERAL,[])]*3)
+        win=review_ui.Window(root,self.db,1)
+        self.assertEqual(win.gallery.get(),"General Image Post")
+        self.assertIn("No model metadata detected",win.model["text"])
+        win.merge_button.invoke()
+        self.assertEqual(len(win.entries),2)
+        win.undo_button.invoke()
+        self.assertEqual(len(win.entries),3)
+        win.merge_button.invoke()
+        win.merge_button.invoke()
+        data=p.load(self.db,1,"cover",[3])
+        job=self.approve(1)
+        with self.assertRaises(ValueError):
+            p.load(self.db,1,"gallery",[1,None])
+        self.reopen()
+        self.assertEqual(queue_ui.posts(self.db,None)[job].kind,"General")
+        sent=[]
+        async def capture(name,args):
+            if name=="upload_image":
+                sent.append(base64.b64decode(args["data"]))
+            else:
+                self.assertEqual(set(args),{"images","title","detail","publish"})
+                self.assertEqual(args["detail"],self.text["description"])
+                self.assertEqual(len(args["images"]),3)
+            return await self.send(name,args)
+        routes=[]
+        self.step(lambda r:routes.append(r) or limits(),capture)
+        self.assertEqual(routes,[b.LIMITS])
+        self.assertEqual(sent,[Path(data["rows"][i]["path"]).read_bytes() for i in (2,0,1)])
+        monitor=gallery_checks.Monitor(self.db)
+        rows=monitor.due(self.db,9999999999)
+        self.assertEqual(json.loads(rows[0][1])["url"],b.SITE+"/posts/1")
+        self.assertFalse(gallery_checks.probe(rows,lambda _:dict(items=[dict(id=1,postId=2)])))
+        def feed(route):
+            self.assertIn("images?postId=1&",route)
+            return dict(items=[dict(id=i,postId=1) for i in (1,2,3)])
+        self.assertEqual(gallery_checks.probe(rows,feed),{job})
+        monitor.record(self.db,rows,{job},0,self.now)
+        self.assertEqual(s.states(self.db,1)[1][0],"published")
+        self.assertTrue(all(w for _,_,w in p.assess(self.db,self.data)))
+        win.notify()
+
+    def test_timestamp_split_merge_undo_and_lock(self):
+        import review_ui,os
+        root=self.window_root()
+        for i in range(3):
+            path=self.folder/f"set{i}.png"
+            Image.new("RGB",(8,8),(i,0,0)).save(path)
+            os.utime(path,(1700000000+i,)*2)
+        data=p.discover(self.folder,b.inspect_image)
+        self.number=p.resolve(self.db,data,self.fail)
+        s.configure(self.db,1,self.cfg)
+        win=review_ui.Window(root,self.db,1)
+        self.assertIn("Grouped by timestamp",win.caption["text"])
+        self.assertEqual(str(win.split_button["state"]),"disabled")
+        win.set_text(self.text)
+        win.preview(2)
+        win.split_button.invoke()
+        self.assertEqual([g["members"] for g in win.data["groups"]],[[1],[2,3]])
+        self.assertEqual(win.values(),self.text)
+        self.assertEqual(win.undo_button["text"],"Undo split")
+        win.undo_button.invoke()
+        self.assertEqual(win.data,data)
+        win.preview(3)
+        win.split_button.invoke()
+        win.merge_button.invoke()
+        self.assertEqual(win.data["groups"][0]["members"],[1,2,3])
+        self.approve(1)
+        win.reload(1)
+        self.assertFalse(win.split_button.winfo_manager())
+        with self.assertRaises(ValueError):
+            p.load(self.db,1,"split",[2])
+        win.notify()
+
+    def test_general_merge_limit_duplicates_and_missing_source(self):
+        self.plain_review(("png",)*21)
+        for i in range(2,21):
+            p.load(self.db,1,"merge",[i,1])
+        with self.assertRaises(ValueError):
+            p.load(self.db,1,"merge",[21,1])
+        self.approve(1)
+        with self.assertRaises(ValueError):
+            self.approve(1)
+        (self.folder/"plain0.png").unlink()
+        self.step()
+        self.assertEqual(self.transfers,0)
+        self.assertEqual(s.states(self.db,1)[1][0],"held")
+
+    def test_full_post_review_and_publication(self):
+        import review_ui,base64
+        root=self.window_root()
+        self.setup_images([21])
+        self.assertEqual([len(g["members"]) for g in self.data["groups"]],[20,1])
+        win=review_ui.Window(root,self.db,1)
+        root.geometry("970x620+5000+5000")
+        root.deiconify()
+        root.update()
+        self.assertTrue(win.scroller.winfo_ismapped())
+        win.rail.xview_moveto(1)
+        root.update()
+        self.assertGreater(win.rail.xview()[0],0)
+        tile=win.frames[20].winfo_children()[0]
+        tile.event_generate("<ButtonPress-1>",x=5,y=5)
+        self.assertEqual(win.active,20)
+        root.update()
+        edge=win.rail.winfo_rootx()+12
+        tile.event_generate("<B1-Motion>",x=edge-tile.winfo_rootx(),y=15)
+        self.assertIsNotNone(win.drag_timer)
+        import time
+        deadline=time.monotonic()+5
+        while win.rail.xview()[0]>0 and time.monotonic()<deadline:
+            root.update()
+            time.sleep(.01)
+        self.assertEqual(win.rail.xview()[0],0)
+        tile.event_generate("<ButtonRelease-1>",x=edge-tile.winfo_rootx(),y=15)
+        self.assertIsNone(win.drag_timer)
+        root.update()
+        self.assertEqual(win.entries[1][0]["members"][0],20)
+        self.assertEqual(win.rail.xview()[0],0)
+        self.assertFalse(win.entries[1][2])
+        win.preview(16)
+        win.split_button.invoke()
+        self.assertEqual([len(g["members"]) for g in win.data["groups"]],[16,4,1])
+        self.assertTrue(all(not flags for _,_,flags in win.entries.values()))
+        win.undo_button.invoke()
+        self.approve(1)
+        calls=[]
+        async def capture(name,args):
+            calls.append((name,args))
+            return await self.send(name,args)
+        self.step(send=capture)
+        self.assertEqual(self.transfers,20)
+        self.assertEqual(len(self.posts),1)
+        self.assertEqual(base64.b64decode(calls[0][1]["data"]),Path(self.data["rows"][19]["path"]).read_bytes())
+        self.assertEqual(len(calls[-1][1]["images"]),20)
+        self.assertEqual(s.states(self.db,1)[1][0],"processing")
+        self.assertNotIn(2,s.states(self.db,1))
+        win.notify()
+
+    def test_general_defer_restart_and_uncertain(self):
+        self.plain_review()
+        self.approve(1)
+        empty=limits(0)
+        empty["limits"][0]["nextAt"]=datetime.fromtimestamp(self.now+450,timezone.utc).isoformat()
+        self.assertEqual(self.step(lambda _:empty),450)
+        self.assertEqual(self.transfers,0)
+        self.now+=450
+        self.reopen()
+        async def lost(name,args):
+            if name=="create_post":
+                raise TimeoutError()
+            return await self.send(name,args)
+        self.assertIsNone(self.step(send=lost))
+        self.reopen()
+        self.assertIsNone(self.step())
+        self.assertEqual(self.transfers,1)
+        self.assertEqual(s.states(self.db,1)[1][0],"uncertain")
+
+    def test_mixed_legacy_and_general(self):
+        import queue_ui
+        self.setup_images([1])
+        old=self.approve(1)
+        with self.db:
+            self.db.execute("UPDATE jobs SET plan=json_remove(plan,'$.destination')")
+        self.reopen()
+        self.assertEqual(queue_ui.posts(self.db,None)[old].version,42)
+        Image.new("RGB",(8,8)).save(self.folder/"new.png")
+        data=p.discover(self.folder,b.inspect_image,names=["new.png"])
+        self.number=p.resolve(self.db,data,self.fail)
+        s.configure(self.db,self.number,self.cfg)
+        self.approve(1)
+        versions=[]
+        async def capture(name,args):
+            if name=="create_post":
+                versions.append(args.get("modelVersionId","absent"))
+            return await self.send(name,args)
+        for _ in range(2):
+            self.step(send=capture)
+            self.now+=60
+        self.assertCountEqual(versions,[42,"absent"])
+        self.assertFalse(p.is_general(dict(modelId=7,modelVersionId=42)))
+        for plan in ({},dict(destination="general",modelId=7),dict(destination="other")):
+            with self.assertRaises(ValueError):
+                p.is_general(plan)
+
+    def test_general_explicit_conflict_and_stale(self):
+        self.setup_images([1])
+        self.data["rows"][0]["hints"]["modelId"]=["99"]
+        with self.db:
+            s.update(self.db,1,self.data)
+        with self.assertRaises(ValueError):
+            self.approve(1)
+        p.load(self.db,1,"gallery",[1,p.GENERAL])
+        with self.assertRaises(ValueError):
+            s.approve(self.db,1,self.data,1,self.text,self.cfg)
+        self.approve(1)
+        plan=json.loads(s.queue(self.db)[0][8])
+        self.assertTrue(p.is_general(plan))
+        self.assertNotIn("modelVersionId",plan)
+
     def test_stale_and_unresolved(self):
         self.setup_images([1,1])
         self.data["targets"].clear()
@@ -524,7 +735,7 @@ class QueueTests(unittest.TestCase):
         root.update()
         self.assertEqual(win.gallery.current(),0)
         self.assertEqual(win.entries[1][1],(7,42))
-        self.assertEqual(len(win.gallery_keys),3)
+        self.assertEqual(win.gallery_keys,[None,"lora:abcdef123456","lora:v81",p.GENERAL])
         win.title_value.set("1")
         win.detail.insert("1.0","My caption.")
         win.preview(2)

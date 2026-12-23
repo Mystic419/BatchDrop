@@ -44,6 +44,14 @@ class CaptionTests(unittest.TestCase):
     def groups(self):
         return preparation.load(self.db, self.review)["groups"]
 
+    def test_no_metadata_caption(self):
+        Image.new("RGB",(50,50)).save(self.root/"plain.png")
+        data=preparation.discover(self.root,batchdrop.inspect_image,names=["plain.png"])
+        self.review=preparation.resolve(self.db,data)
+        self.run_cmd()
+        self.assertEqual(self.groups()[0]["caption"]["title"],"First")
+        self.assertFalse(self.db.execute("SELECT 1 FROM jobs").fetchone())
+
     def test_single_session_pixels_only_and_no_writes_to_assets(self):
         self.run_cmd()
         self.worker.assert_called_once()

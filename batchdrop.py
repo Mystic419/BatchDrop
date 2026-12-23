@@ -61,7 +61,13 @@ def hints(value, found, depth=0):
                 found.setdefault("lora version",set()).add(version)
                 if parents:
                     found.setdefault("lora_parent",set()).add(version+"/"+parents.pop())
+            else:
+                found.setdefault("invalid_lora", set()).add("yes")
         for k, v in value.items():
+            if not lora and (k.lower().replace("_","") == "modelhash" or
+                    (k.lower()=="versionid" and "type" not in value) or
+                    (k.lower().replace("_","") in ("modelid","modelversionid") and not isinstance(v,(int,str)))):
+                found.setdefault("resource_present", set()).add("yes")
             if lora and k.lower() in ("modelid","model_id","modelversionid","model_version_id","versionid"):
                 continue
             if k.lower() in ("modelversionid", "model_version_id", "modelid", "model_id",
@@ -136,20 +142,33 @@ def inspect_image(path):
             found = {}
             raw = fields.get("parameters")
             settings = parameter_hints(raw)
-            if settings:
-                lora_hints(raw,found)
+            if isinstance(raw, str):
+                if raw.strip():
+                    lora_hints(raw,found)
+                if not settings and re.search(
+                        r"(?:^|, )(?:(?:Model|Lora)(?: hash(?:es)?| ID| version)?|Civitai resources|Checkpoint):",
+                        raw.rstrip().rsplit("\n",1)[-1], re.I):
+                    found["resource_present"] = {"yes"}
             for name, value in settings.items():
                 found[name] = {value}
-            for value in fields.values():
+            # Use both native ComfyUI records only as a grouping signal.
+            # Keep raw prompts and workflow contents out of the review journal.
+            native = {}
+            for field, value in fields.items():
                 if isinstance(value, bytes):
                     value = value.removeprefix(b"ASCII\\0\\0\\0").decode("utf8", "ignore")
                 if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
                     try:
-                        hints(json.loads(value), found)
+                        parsed = json.loads(value)
+                        hints(parsed, found)
+                        if field in ("prompt", "workflow") and isinstance(parsed, dict) and parsed:
+                            native[field] = hashlib.sha256(value.encode()).hexdigest()
                     except (ValueError, RecursionError):
                         pass
             return dict(path=str(path.resolve()), sha256=hashlib.sha256(data).hexdigest(),
                         parameters_sha256=hashlib.sha256(raw.encode()).hexdigest() if settings else None,
+                        comfy_sha256=hashlib.sha256((native["prompt"]+native["workflow"]).encode()).hexdigest()
+                                     if len(native)==2 else None,
                         width=im.width, height=im.height, format=im.format,
                         metadata=sorted(fields), hints={k: sorted(v) for k, v in found.items()})
 
@@ -175,7 +194,7 @@ def scan(folder):
 
 
 def prepare(paths, model, version, title, description):
-    require(1 <= len(paths) <= 5, "Choose one batch of 1 to 5 files.")
+    require(1 <= len(paths) <= preparation.MAX_POST_IMAGES, f"Choose 1 to {preparation.MAX_POST_IMAGES} files.")
     require(positive(model) and positive(version) and title.strip(), "Provide IDs and a title.")
     images = [inspect_image(p) for p in paths]
     require(len({i["sha256"] for i in images}) == len(images), "Duplicate image content.")
@@ -320,6 +339,8 @@ def failure_reason(exc):
 
 async def submit(db, plan, publish, call, remaining, approved=False, reserved=None):
     require(approved and positive(remaining), "Approval and posting allowance required.")
+    require(1 <= len(plan["images"]) <= preparation.MAX_POST_IMAGES, "Invalid image count for one post.")
+    general = preparation.is_general(plan)
     blobs = []
     for row in plan["images"]:
         with open(row["path"], "rb") as f:
@@ -349,13 +370,16 @@ async def submit(db, plan, publish, call, remaining, approved=False, reserved=No
             images.append(dict(uuid=token, width=row["width"], height=row["height"]))
         with db:
             db.execute("UPDATE jobs SET state='creating',updated=CURRENT_TIMESTAMP WHERE id=?", (job,))
-        result = await call("create_post", dict(images=images, title=plan["title"], detail=plan["detail"],
-                                                modelVersionId=plan["modelVersionId"], publish=publish))
+        request = dict(images=images, title=plan["title"], detail=plan["detail"], publish=publish)
+        if not general:
+            request["modelVersionId"] = plan["modelVersionId"]
+        result = await call("create_post", request)
         require(positive(result.get("id")), "Missing post ID.")
         ids = result.get("imageIds", [])
         receipt = dict(id=result["id"], url=SITE + "/posts/" + str(result["id"]),
                        imageIds=[i for i in ids if positive(i)] if isinstance(ids, list) else [],
-                       modelVersionId=plan["modelVersionId"])
+                       **({"destination": preparation.GENERAL} if general else
+                          {"modelVersionId": plan["modelVersionId"]}))
         valid = (isinstance(ids, list) and len(ids) == len(set(receipt["imageIds"])) == len(images)
                  and result.get("published") is publish and "publishedAt" in result
                  and (bool(result["publishedAt"]) if publish else result["publishedAt"] is None))
@@ -405,6 +429,13 @@ def gallery_matches(route, wanted, fetch):
 
 
 def gallery(receipt, fetch=read):
+    if receipt.get("destination") == preparation.GENERAL:
+        ids = receipt["imageIds"]
+        post = receipt["id"]
+        require(positive(post) and isinstance(ids,list) and ids and all(map(positive,ids))
+                and len(ids)==len(set(ids)) and "modelVersionId" not in receipt, "Invalid general receipt.")
+        wanted = {(post, i) for i in ids}
+        return gallery_matches(f"images?postId={post}&limit=100", wanted, fetch) == wanted
     ids = set(receipt["imageIds"])
     require(ids and all(map(positive, ids)) and positive(receipt["id"])
             and positive(receipt["modelVersionId"]), "Missing post, version or image IDs.")
@@ -531,12 +562,12 @@ def single(db, files, parser):
     """Stage only the named originals, then require both visual and terminal approval."""
     import review_ui
     require(sys.stdin.isatty(),"Use an interactive terminal.")
-    require(1<=len(files)<=5,"Choose one to five images.")
+    require(1<=len(files)<=preparation.MAX_POST_IMAGES,f"Choose 1 to {preparation.MAX_POST_IMAGES} images.")
     root=files[0].parent.resolve(strict=True)
     require(all(f.parent.resolve(strict=True)==root for f in files),"Choose files in one folder.")
     names=[f.name for f in files]
     require(len(set(n.casefold() for n in names))==len(names),"Duplicate file selection.")
-    data=preparation.discover(root,inspect_image,names=names)
+    data=preparation.discover(root,inspect_image,names=names,timestamp_seconds=preparation.timestamp_window(db))
     require(not data["errors"] and len(data["rows"])==len(names) and len(data["groups"])==1,
             "Selection must form one complete recognized batch. No upload attempted.")
     number=preparation.resolve(db,data,read)
@@ -691,7 +722,8 @@ def main():
                 return
             if a.action == "prepare":
                 data = preparation.discover(a.folder, inspect_image, a.recursive, a.seconds,
-                                            lambda n: print("Inspected", n, "images", file=sys.stderr))
+                                            lambda n: print("Inspected", n, "images", file=sys.stderr),
+                                            timestamp_seconds=preparation.timestamp_window(db))
                 number = preparation.resolve(db, data, None if a.offline else read)
             else:
                 number = a.number
@@ -727,7 +759,8 @@ def main():
         for state, raw in database().execute("SELECT state,receipt FROM jobs WHERE receipt IS NOT NULL"):
             receipt = json.loads(raw)
             if receipt["id"] == a.post and state in ("processing", "published", "check gallery", "verified by me", "draft"):
-                print("Matched in version feed." if gallery(receipt) else "Unconfirmed. Check gallery manually.")
+                match = "Matched in public post feed." if receipt.get("destination") == preparation.GENERAL else "Matched in version feed."
+                print(match if gallery(receipt) else "Unconfirmed. Check post manually.")
                 return
         raise Stop("No matching draft or direct publication receipt.")
     plan = prepare(a.files, a.model, a.version, a.title, a.description)

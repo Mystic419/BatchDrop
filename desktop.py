@@ -11,6 +11,7 @@ import batchdrop
 import api_settings
 import model_setup
 import discovery
+import preparation
 import discovery_monitor
 import queue_ui
 import review_ui
@@ -22,7 +23,7 @@ from review_ui import BG, CARD, GOLD, MINT, MUTED, WELL, INK, LINE, button, entr
 
 PAGES=("Dashboard","Discovery","Review","Publishing","Settings")
 SUPPORT_URL="https://ko-fi.com/mystic419"
-VERSION="1.0.0"
+VERSION="1.0.1"
 
 
 def inventory(db):
@@ -68,15 +69,17 @@ HOW_TO={
     ),
     "Discovery": (
         "1. Browse to your image folder. Choose whether to include subfolders and generate captions locally.",
-        "2. Check “Enable scheduled discovery” and choose the days and local time. To let Windows run a missed scan later if your PC was off or asleep, check “Run missed scan when available”. Click “Save settings” and stay signed in.",
-        "3. Use Run discovery now for a manual scan. Monitor shows progress. Public model lookups use metadata.",
-        "4. Open the resulting review to check captions and destinations. A scan never approves or publishes images."
+        "2. For automatic scans, check Enable scheduled discovery and choose days and a local time. If your PC might be off or asleep, check Run missed scan when available. Click Save settings and stay signed in.",
+        "3. Click Run discovery now for a manual scan. Monitor shows progress. Public model lookups use metadata. Discovery never approves or publishes images.",
+        "4. BatchDrop looks for matching generation settings first. It can also group images with the same ComfyUI prompt and workflow saved within 30 seconds of the first image.",
+        "5. Without generation details, BatchDrop can use filenames and save times. See Settings > Timestamp grouping. Open Review to check the suggested batches."
     ),
     "Review": (
-        "1. Choose a review in the upper right. Inspect the destination gallery and images. Drag to reorder them and check the cover.",
-        "2. Edit the title and description. Save text keeps a draft. Resolve any warnings before approval.",
-        "3. Check Release schedule for this review. Approve & next adds a batch to the queue.",
-        "4. Go to Publishing to select and confirm posts. New approvals never join a running session automatically."
+        "1. Choose a review in the upper right. Scroll through the thumbnails and check batches marked Grouped by timestamp. Drag your cover to the first position. Hold the thumbnail near either edge to scroll while dragging.",
+        "2. Fix groups before approving anything in this review. To join batches without model details, select the first and click Merge next. Repeat up to 20 images total. Only the first caption stays.",
+        "3. To divide a batch, select the first thumbnail you want in the new batch, after the cover. Click Split here. That image and all later images move together. Use Undo split or Undo merge before further edits.",
+        "4. Check Gallery. General Image Post is the default without model details. It sends no gallery ID. Original metadata stays in the upload.",
+        "5. Check each title and description. Save text keeps a draft. Resolve warnings and check Release schedule. Approve & next queues the batch. Select and confirm it separately in Publishing."
     ),
     "Publishing": (
         "1. All reviews includes older approvals. Choose a single review to narrow the list. Select ready picks approved and deferred rows. Ctrl or Shift lets you adjust the selection.",
@@ -85,10 +88,11 @@ HOW_TO={
         "4. Keep BatchDrop open and the PC awake. Pause all stops after the current post. Clear the pause and confirm a new selection to resume. Check uncertain posts on Civitai before retrying."
     ),
     "Settings": (
-        "1. Test your Civitai key before saving it in Windows Credential Manager. A temporary publishing key does not replace it.",
-        "2. For local captions, choose the CPU or NVIDIA runtime and download the model. Check the runtime before scanning.",
-        "3. Set the default local release time, group size, spacing, cooldown and missed-release policy. Save defaults applies to new schedules. Existing schedules keep their settings.",
-        "4. Choose whether closing hides BatchDrop in the tray. Use Discovery settings to change scan times."
+        "1. Test your Civitai key before saving it in Windows Credential Manager. A temporary publishing key leaves it unchanged. Install the runtime and model for local captions.",
+        "2. Timestamp grouping helps when generation details are missing. It uses the file's last modified time, including fractions of a second, even if File Explorer shows only hours and minutes.",
+        "3. For example, render_001.png through render_003.png can form one batch if saved within 5 seconds of the first file. Up to 20 files in one folder can group. They need matching pixel dimensions and filenames that differ only by consecutive numbers.",
+        "4. Choose 1 to 30 seconds (default 5). Shorten the window if separate runs get combined. Lengthen it if one run gets split. Off disables only timestamp grouping. Changes save immediately for new scans. Use Review to fix existing batches.",
+        "5. Save defaults applies release times and pacing to new schedules. Choose whether X hides BatchDrop in the tray. Use Discovery settings to change scan times."
     )
 }
 
@@ -195,6 +199,20 @@ class Desktop:
             hint=("Use Quit BatchDrop in the tray menu to exit." if self.tray
                   else "Tray unavailable. X minimizes to the taskbar.")
         self.close_hint.configure(text=hint)
+
+    def save_timestamp_window(self, _):
+        seconds=self.timestamp_box.current()
+        if seconds<0:
+            return
+        try:
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO desktop_preferences(name,value) VALUES('timestamp_seconds',?)",
+                                (seconds,))
+        except sqlite3.Error:
+            self.timestamp_box.current(preparation.timestamp_window(self.db))
+            self.flash("Could not save timestamp grouping. Previous setting kept.")
+            return
+        self.flash("Timestamp grouping saved for new scans",MINT)
 
     def save_close_behavior(self):
         enabled=self.close_to_tray.get()
@@ -550,6 +568,12 @@ class Desktop:
         button(controls,"Revert",self.reset_fields).pack(side="left",padx=8)
         button(controls,"Discovery settings",lambda:self.go("Discovery")).pack(side="right")
         self.db.execute("CREATE TABLE IF NOT EXISTS desktop_preferences(name TEXT PRIMARY KEY,value INTEGER NOT NULL)")
+        label(controls,"Timestamp grouping",10,MUTED).pack(side="left",padx=(12,6))
+        self.timestamp_box=ttk.Combobox(controls,width=12,state="readonly",
+            values=["Off","1 second"]+[f"{i} seconds" for i in range(2,31)])
+        self.timestamp_box.current(preparation.timestamp_window(self.db))
+        self.timestamp_box.pack(side="left",ipady=3)
+        self.timestamp_box.bind("<<ComboboxSelected>>",self.save_timestamp_window)
         row=self.db.execute("SELECT value FROM desktop_preferences WHERE name='close_to_tray'").fetchone()
         self.close_to_tray=tk.BooleanVar(master=f,value=bool(row and row[0]==1))
         behavior=tk.Frame(f,bg=CARD)

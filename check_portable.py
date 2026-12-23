@@ -18,7 +18,7 @@ def smoke():
     from PIL import Image
     import batchdrop as b
     import desktop, win32cred, win32gui, pywintypes
-    assert desktop.VERSION=="1.0.0"
+    assert desktop.VERSION=="1.0.1"
     assert b.PORTABLE and not b.CAPTION_TEST
     assert all(Path(p).resolve().is_relative_to(Path.cwd()) for p in sys.path)
     db=b.journal(":memory:")
@@ -68,7 +68,7 @@ def smoke():
                 self.respond(dict(id=tokens[-1],uploadURL=b.SITE+"/bytes"))
             elif self.path=="/api/trpc/post.createWithImages":
                 posts.append(body["json"])
-                self.respond(dict(result=dict(data=dict(json=dict(id=13,imageIds=[91,92],publishedAt="2026-12-13T00:00:00Z")))))
+                self.respond(dict(result=dict(data=dict(json=dict(id=13,imageIds=list(range(91,111)),publishedAt="2026-12-13T00:00:00Z")))))
             else:
                 self.send_error(404)
         def do_PUT(self):
@@ -81,9 +81,9 @@ def smoke():
             return await b.submit(db,plan,True,call,1,approved=True)
     with tempfile.TemporaryDirectory() as work,ThreadingHTTPServer(("127.0.0.1",0),Local) as http:
         images=[]
-        for color in ("green","blue"):
-            image=Path(work)/(color+".png")
-            Image.new("RGB",(128,128),color).save(image)
+        for index in range(20):
+            image=Path(work)/f"{index:02}.png"
+            Image.new("RGB",(128,128),(index,64,128)).save(image)
             images.append(image)
         plan=b.prepare(images,7,42,"Synthetic","Local test only")
         b.SITE=f"http://127.0.0.1:{http.server_port}"
@@ -92,7 +92,7 @@ def smoke():
             result=asyncio.run(send(plan))
         finally:
             http.shutdown()
-        assert result["state"]=="processing" and result["imageIds"]==[91,92]
+        assert result["state"]=="processing" and result["imageIds"]==list(range(91,111))
         import gallery_checks
         assert (Path.cwd().parent/"Recheck gallery.cmd").is_file()
         monitor=gallery_checks.Monitor(db)
@@ -104,7 +104,7 @@ def smoke():
         assert received==[p.read_bytes() for p in images]
         assert len(posts)==1 and posts[0]["publish"] and posts[0]["modelVersionId"]==42
         assert [entry["url"] for entry in posts[0]["images"]]==tokens
-        print("Bundled Python, Node and Civitai server passed local two-image publishing test")
+        print("Bundled Python, Node and Civitai server passed local 20-image publishing test")
     db.close()
 
 
@@ -237,7 +237,7 @@ def schedule_smoke(restart, native):
 
 
 def test_zip(native=False):
-    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-1.0.0.zip"
+    archive=Path(__file__).parent/"dist/BatchDrop-Windows-x64-1.0.1.zip"
     with tempfile.TemporaryDirectory(prefix="BatchDrop check ") as tmp:
         with zipfile.ZipFile(archive) as z:
             assert z.testzip() is None
@@ -261,7 +261,12 @@ def test_zip(native=False):
                       "civitai-mcp-server/LICENSE","civitai-mcp-server/NOTICES.txt",
                       "python/pillow-12.1.1.dist-info/licenses/LICENSE"):
                 assert z.getinfo("BatchDrop/app/"+n).file_size>0
+            markers=[Path(tmp)/"BatchDrop/app/local-ai"/d/"preserve.test" for d in ("models","runtime")]
+            for marker in markers:
+                marker.parent.mkdir(parents=True,exist_ok=True)
+                marker.write_bytes(b"keep")
             z.extractall(tmp)
+            assert all(marker.read_bytes()==b"keep" for marker in markers)
         app=Path(tmp)/"BatchDrop/app"
         env={k:os.environ[k] for k in ("SystemRoot","TEMP","TMP","WINDIR","COMSPEC")}
         env.update(PATH=env["SystemRoot"]+"/System32",LOCALAPPDATA=tmp,

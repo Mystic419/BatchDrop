@@ -237,7 +237,8 @@ def scan(db,cfg,inspect,present=None):
             return None
         known.add(digest)
         return row
-    data=preparation.discover(Path(cfg["folder"]),fresh,cfg["recursive"])
+    data=preparation.discover(Path(cfg["folder"]),fresh,cfg["recursive"],
+                              timestamp_seconds=preparation.timestamp_window(db))
     for row in data["rows"]:
         present[os.path.normcase(row["path"])]=row["sha256"]
     with db:

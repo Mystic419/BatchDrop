@@ -131,6 +131,10 @@ class Window:
         scroll=ttk.Scrollbar(side,command=self.tree.yview)
         scroll.pack(side="right",fill="y")
         self.tree.configure(yscrollcommand=scroll.set)
+        self.merge_button=button(side,"Merge next",self.merge_next)
+        self.split_button=button(side,"Split here",self.split_here)
+        self.drag_timer=None
+        self.reveal_timer=None
         self.tree.pack(fill="both",expand=True)
         self.tree.tag_configure("published",foreground=MINT)
         self.tree.tag_configure(gcards.MANUAL,foreground=MINT)
@@ -188,8 +192,15 @@ class Window:
         middle.pack(fill="both",expand=True,padx=10)
         self.caption=label(middle,"",10,MUTED)
         self.caption.pack(side="bottom",fill="x",padx=10,pady=(0,8))
-        self.strip=tk.Frame(middle,bg=WELL)
-        self.strip.pack(side="bottom",pady=8)
+        self.rail=tk.Canvas(middle,bg=WELL,highlightthickness=0,width=1,height=1)
+        self.rail.pack(side="bottom",fill="x",pady=4)
+        self.scroller=ttk.Scrollbar(middle,orient="horizontal",command=self.rail.xview)
+        self.rail.configure(xscrollcommand=self.scroller.set)
+        self.strip=tk.Frame(self.rail,bg=WELL)
+        self.strip_id=self.rail.create_window(0,0,window=self.strip,anchor="nw")
+        self.rail.bind("<Configure>",self.fit_strip)
+        self.rail.bind("<Destroy>",self.cancel_strip_callbacks)
+        self.strip.bind("<Configure>",self.fit_strip)
         self.canvas=tk.Canvas(middle,bg=WELL,highlightthickness=0,width=200,height=200)
         self.canvas.pack(fill="both",expand=True)
         self.canvas.bind("<Configure>",lambda _:self.draw())
@@ -362,9 +373,14 @@ class Window:
         self.summary.configure(text=f"{total} image{'s' if total!=1 else ''}   /   "
                                     f"{batches} batch{'es' if batches!=1 else ''}   /   {sum(i in self.states for i in self.visible)} locked")
         self.current=None
+        self.merge_button.pack_forget()
+        self.split_button.pack_forget()
         if self.undo_data and self.data!=self.undo_data[1]:
             self.undo_data=None
         if self.undo_data:
+            before,after,_,member=self.undo_data
+            action="split" if len(before["groups"])<len(after["groups"]) else "merge"
+            self.undo_button.configure(text="Undo "+action if member is None else "Undo delete")
             self.undo_button.pack(side="left",padx=10)
         else:
             self.undo_button.pack_forget()
@@ -389,7 +405,43 @@ class Window:
             for control in (self.title,self.detail,self.save_button,self.approve_button,self.next_button,self.ideas_button):
                 control.configure(state="disabled")
 
+    def fit_strip(self,event=None):
+        width=self.strip.winfo_reqwidth()
+        height=self.strip.winfo_reqheight()
+        visible=self.rail.winfo_width()
+        self.rail.configure(height=height,scrollregion=(0,0,max(width,visible),height))
+        self.rail.coords(self.strip_id,max(0,(visible-width)//2),0)
+        if width>visible and visible>1:
+            if not self.scroller.winfo_manager():
+                self.scroller.pack(side="bottom",fill="x",before=self.rail)
+        else:
+            self.scroller.pack_forget()
+            self.rail.xview_moveto(0)
+
+    def cancel_strip_callbacks(self,event=None):
+        self.stop_drag_scroll()
+        if self.reveal_timer is not None:
+            self.rail.after_cancel(self.reveal_timer)
+            self.reveal_timer=None
+
+    def reveal_selected(self):
+        self.reveal_timer=None
+        cell=self.frames.get(self.active)
+        if not cell or not self.scroller.winfo_manager():
+            return
+        width=self.strip.winfo_reqwidth()
+        left=cell.master.winfo_x()
+        right=left+cell.master.winfo_width()
+        start,end=self.rail.xview()
+        if left<start*width:
+            self.rail.xview_moveto(left/width)
+        elif right>end*width:
+            self.rail.xview_moveto((right-self.rail.winfo_width())/width)
+
     def clear_strip(self):
+        self.cancel_strip_callbacks()
+        self.rail.xview_moveto(0)
+        self.scroller.pack_forget()
         self.originals.clear()
         self.photos.clear()
         self.frames.clear()
@@ -405,18 +457,45 @@ class Window:
             return
         self.display(int(selection[0]))
 
+    def split_here(self):
+        self.edit_groups("split",[self.active])
+
+    def merge_next(self):
+        other=self.visible[self.visible.index(self.current)+1]
+        self.edit_groups("merge",[other,self.current])
+
+    def edit_groups(self,action,numbers):
+        batch=self.current
+        edits=self.values() if self.changed() else None
+        try:
+            result=preparation.load(self.db,self.number,action,numbers,shown=self.data)
+            self.undo_data=(self.data,result,batch,None)
+            self.reload(batch)
+            if edits:
+                self.set_text(edits)
+            self.notify("Split saved. Caption the new batch." if action=="split" else
+                        "Merged. Check the retained caption.")
+        except (ValueError,OSError,sqlite3.Error) as exc:
+            self.failure("Cannot change batches",exc)
+
     def show_gallery(self,g,locked):
         options=preparation.galleries(self.data,g)
         self.gallery_keys=[None,*options]
         labels=["Generating checkpoint"]
         for item in options.values():
             labels.append(f"LoRA / {item['name']} / {item['label']} (v{item['version']})")
-        key=g.get("gallery")
-        self.gallery.configure(values=labels,state="disabled" if locked or (not options and not key) else "readonly")
-        if key in self.gallery_keys:
+        if preparation.no_resource(self.data,g):
+            self.gallery_keys,labels=[],[]
+        self.gallery_keys.append(preparation.GENERAL)
+        labels.append("General Image Post")
+        key=preparation.GENERAL if preparation.general_choice(self.data,g) else g.get("gallery")
+        self.gallery.configure(values=labels,state="disabled" if locked else "readonly")
+        if self.entries[g["id"]][1] is None:
+            self.gallery.set("Choose a destination")
+        elif key in self.gallery_keys:
             self.gallery.current(self.gallery_keys.index(key))
         else:
-            self.gallery.set("Choose a valid gallery")
+            self.gallery.set("Choose a destination")
 
     def select_gallery(self,_):
         index=self.gallery.current()
@@ -435,7 +514,7 @@ class Window:
                 self.set_text(edits)
             if selected in self.frames:
                 self.preview(selected)
-            self.notify("Gallery saved for this batch")
+            self.notify("Destination saved for this batch")
         except (ValueError,OSError,sqlite3.Error) as exc:
             self.show_gallery(group,self.current in self.states)
             self.failure("Cannot save gallery",exc)
@@ -449,12 +528,27 @@ class Window:
         g,target,flags=self.entries[i]
         locked=i in self.states
         self.show_gallery(g,locked)
+        self.merge_button.pack_forget()
+        following=self.visible.index(i)+1
+        if not self.states and preparation.no_resource(self.data,g) and following<len(self.visible):
+            other=self.entries[self.visible[following]][0]
+            if (preparation.no_resource(self.data,other)
+                    and len(g["members"])+len(other["members"])<=preparation.MAX_POST_IMAGES):
+                self.merge_button.configure(text=f"Merge next (#{other['id']})")
+                self.merge_button.pack(side="bottom",fill="x",before=self.tree)
         count=len(g["members"])
         self.heading.configure(text=f"Batch {i}   /   Archived" if i in self.archived else
                                f"Batch {i}   /   {count} image{'s' if count!=1 else ''}")
         match=next((v for v in self.data["targets"].values() if (v["model"],v["version"])==target),None)
-        self.model.configure(text=(f"{match['name']}  /  {match['label']}\nModel {target[0]}   Version {target[1]}"
-                                   if match else "Unresolved model destination"))
+        if match:
+            summary=f"{match['name']}  /  {match['label']}\nModel {target[0]}   Version {target[1]}"
+        elif target==preparation.GENERAL:
+            summary=("No model metadata detected. This batch will be published as a general image post."
+                     if preparation.no_resource(self.data,g) else
+                     "No gallery selected. Civitai may still recognize embedded resources.")
+        else:
+            summary="Unresolved model. Check attribution or choose General Image Post."
+        self.model.configure(text=summary,fg=MINT if target else GOLD)
         _,wave,due=self.slots[i]
         if locked:
             due=self.states[i][1]
@@ -471,10 +565,12 @@ class Window:
         issues=list(flags) if not locked else [gcards.HELP.get(self.states[i][0],self.states[i][0]),self.states[i][3]]
         if locked and self.states[i][0] in s.ATTENTION:
             issues=[s.recovery(self.db,self.number,i)]
-        if not locked and len(self.gallery_keys)==1 and any(
+        if not locked and g.get("grouping")=="timestamp":
+            issues.append("Grouped by timestamp. Check every image before approval.")
+        if not locked and target!=preparation.GENERAL and len(self.gallery_keys)==2 and any(
                 preparation.lora_keys(self.data["rows"][m-1]) or self.data["rows"][m-1]["hints"].get("lora_name")
                 for m in g["members"]):
-            issues.append("No shared LoRA verified. Checkpoint only.")
+            issues.append("No shared LoRA verified.")
         if text.get("stale"):
             issues.append("Cover or group changed. Check both fields.")
         issues.extend(text.get("notes",[]))
@@ -531,23 +627,59 @@ class Window:
     def preview(self,i):
         self.active=i
         self.highlight()
+        self.cancel_strip_callbacks()
+        if i!=self.entries[self.current][0]["members"][0]:
+            self.reveal_timer=self.rail.after_idle(self.reveal_selected)
         name=self.data["rows"][i-1]["file"]
-        kind="Cover" if i==self.entries[self.current][0]["members"][0] else "Preview"
+        group=self.entries[self.current][0]
+        cover=i==group["members"][0]
+        kind="Cover" if cover else "Preview"
+        self.split_button.pack_forget()
+        if not self.states and len(group["members"])>1:
+            self.split_button.configure(state="disabled" if cover else "normal")
+            self.split_button.pack(side="bottom",fill="x",before=self.tree)
+        method=group.get("grouping")
+        if method in ("timestamp","ComfyUI"):
+            kind+=f"   /   Grouped by {method}"
         hint="" if self.current in self.states else "   /   Drag to reorder"
         self.caption.configure(text=f"{kind}   /   {Path(name).name[:32]}{hint}")
         self.draw()
 
     def hit(self,event):
+        if not 0 <= event.x_root-self.rail.winfo_rootx() < self.rail.winfo_width():
+            return None
         for member,frame in self.frames.items():
             cell=frame.master
             if (0<=event.x_root-cell.winfo_rootx()<cell.winfo_width() and
                     0<=event.y_root-cell.winfo_rooty()<cell.winfo_height()):
                 return member
 
+    def stop_drag_scroll(self):
+        if self.drag_timer is not None:
+            self.rail.after_cancel(self.drag_timer)
+            self.drag_timer=None
+
     def drag(self,event):
+        self.stop_drag_scroll()
+        self.highlight(self.hit(event))
+        x=event.x_root-self.rail.winfo_rootx()
+        y=event.y_root-self.rail.winfo_rooty()
+        if not self.scroller.winfo_manager() or not 0<=y<self.rail.winfo_height():
+            return
+        direction=-1 if x<24 else 1 if x>=self.rail.winfo_width()-24 else 0
+        if direction:
+            self.drag_timer=self.rail.after(60,self.scroll_drag,event,direction)
+
+    def scroll_drag(self,event,direction):
+        self.drag_timer=None
+        start,end=self.rail.xview()
+        if (direction<0 and start>0) or (direction>0 and end<1):
+            self.rail.xview_scroll(direction,"units")
+            self.drag_timer=self.rail.after(60,self.scroll_drag,event,direction)
         self.highlight(self.hit(event))
 
     def drop(self,event,member):
+        self.stop_drag_scroll()
         target=self.hit(event)
         self.highlight()
         if target is not None and target!=member:
@@ -596,7 +728,7 @@ class Window:
                 self.set_text(edits)
             if member in self.frames:
                 self.preview(member)
-            self.notify("Image restored")
+            self.notify("Batches restored" if member is None else "Image restored")
         except (ValueError,OSError,sqlite3.Error) as exc:
             self.failure("Cannot restore image",exc)
 

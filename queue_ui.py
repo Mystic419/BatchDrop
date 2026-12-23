@@ -32,7 +32,7 @@ class Post:
     count: int
     title: str
     kind: str
-    version: int
+    version: int | None
     post_id: int | None
     review: int
 
@@ -40,7 +40,7 @@ class Post:
 def posts(db, number):
     rows = db.execute("""SELECT job,batch,wave,due,state,retry,note,
         json_array_length(plan,'$.images'),json_extract(plan,'$.title'),
-        CASE WHEN json_extract(plan,'$.gallery') IS NULL THEN 'Checkpoint' ELSE 'LoRA' END,
+        CASE WHEN json_extract(plan,'$.destination')='general' THEN 'General' WHEN json_extract(plan,'$.gallery') IS NULL THEN 'Checkpoint' ELSE 'LoRA' END,
         json_extract(plan,'$.modelVersionId'),json_extract(receipt,'$.id'),review
         FROM releases JOIN jobs ON id=job WHERE (? IS NULL OR review=?) ORDER BY due,review,position""",(number,number))
     return {row[0]:Post(*row) for row in rows}
@@ -172,7 +172,7 @@ class QueueWindow:
         table=tk.Frame(w,bg=WELL)
         table.pack(fill="both",expand=True)
         cols=[("Review",60),("Batch",55),("Group",55),("Local release",147),("Images",58),
-              ("Title",130),("Gallery version",158),("Status",110),("Post",106)]
+              ("Title",130),("Destination",158),("Status",110),("Post",106)]
         self.tree=ttk.Treeview(table,columns=[k for k,_ in cols],show="headings",selectmode="extended")
         self.tree.tag_configure("scheduled",foreground=MINT)
         for k,width in cols:
@@ -248,7 +248,7 @@ class QueueWindow:
             self.tree.move(job,"",index)
             state="scheduled" if self.session and job in self.last_session and p.state=="approved" else p.state
             self.tree.item(job,values=(p.review,p.batch,p.wave,s.local_time(p.due),p.count,p.title,
-                            f"{p.kind} / {p.version}",state,
+                            p.kind if p.kind=="General" else f"{p.kind} / {p.version}",state,
                             f"{p.post_id} ↗" if batchdrop.positive(p.post_id) else ""),tags=(state,))
         monitor=getattr(self.owner,"gallery_monitor",None)
         self.check_times=monitor.check_times(self.db,self.number) if monitor else {}
@@ -302,12 +302,12 @@ class QueueWindow:
             if held:
                 status="Stopped. Check batches needing attention."
             elif manual:
-                status=f"Check {manual} in the gallery. Daily checks continue. Do not repost."
+                status=f"Check {manual} on Civitai. Daily checks continue. Do not repost."
             elif sent>verified:
-                status=f"{sent-verified} awaiting gallery verification. "
-                status+=self.check_label(min(self.check_times.values())) if self.check_times else "Check the gallery before retrying."
+                status=f"{sent-verified} awaiting verification. "
+                status+=self.check_label(min(self.check_times.values())) if self.check_times else "Check the post before retrying."
             elif verified:
-                status=(f"Verification complete. {by_user} confirmed manually." if by_user else "All posts verified in the gallery.")
+                status=(f"Verification complete. {by_user} confirmed manually." if by_user else "All posts verified.")
         if self.last_session and not self.session and not paused:
             done=sum(rows[j].state in gcards.ACK for j in self.last_session if j in rows)
             status=f"Session ended   /   {done} of {len(self.last_session)} acknowledged   /   "+status

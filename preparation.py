@@ -9,7 +9,38 @@ FORMATS = {".png", ".jpg", ".jpeg", ".webp"}
 TTL = 7 * 86400
 
 
-def discover(folder, inspect, recursive=False, seconds=30, progress=None, *, names=None):
+MAX_POST_IMAGES = 20
+DEFAULT_TIMESTAMP_SECONDS = 5
+
+
+def timestamp_window(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_preferences'").fetchone():
+        return DEFAULT_TIMESTAMP_SECONDS
+    row = db.execute("SELECT value FROM desktop_preferences WHERE name='timestamp_seconds'").fetchone()
+    return row[0] if row and type(row[0]) is int and 0 <= row[0] <= 30 else DEFAULT_TIMESTAMP_SECONDS
+
+
+def grouping_key(row, timestamp_seconds):
+    if row["parameters_sha256"]:
+        return ("parameters", row["parameters_sha256"]), None
+    if row.get("comfy_sha256"):
+        return ("ComfyUI", row["comfy_sha256"]), None
+    # Never use filenames to override partial generation records or resource hints.
+    if (not timestamp_seconds or row.get("hints") or
+            {"parameters", "prompt", "workflow", "resources"}.intersection(row.get("metadata", ()))):
+        return None, None
+    path = Path(row["file"])
+    match = re.fullmatch(r"(.*?)([0-9]{1,18})(_*)", path.stem)
+    if not match or (match[1] and match[1][-1].isdigit()):
+        return None, None
+    key = ("timestamp", match[1], match[3], path.suffix.lower(), row["width"], row["height"])
+    return key, int(match[2])
+
+
+def discover(folder, inspect, recursive=False, seconds=30, progress=None, *, names=None,
+             timestamp_seconds=DEFAULT_TIMESTAMP_SECONDS):
+    if type(timestamp_seconds) is not int or not 0 <= timestamp_seconds <= 30:
+        raise ValueError("Choose a timestamp window from 0 to 30 seconds.")
     root = folder.resolve(strict=True)
     if not root.is_dir() or not 1 <= seconds <= 3600:
         raise ValueError("Choose a directory and a grouping window of 1 to 3600 seconds.")
@@ -51,20 +82,29 @@ def discover(folder, inspect, recursive=False, seconds=30, progress=None, *, nam
     groups, last = [], {}
     for index, row in enumerate(rows, 1):
         parent = str(Path(row["file"]).parent)
-        sig = row["parameters_sha256"]
-        group = last.get(parent)
-        if (not group or not sig or group["signature"] != sig or
-                row["modified"] - group["start"] > seconds * 10**9):
-            group = dict(id=len(groups)+1, members=[], representative=index,
-                         signature=sig, start=row["modified"])
+        key, counter = grouping_key(row, timestamp_seconds)
+        window = timestamp_seconds if counter is not None else seconds
+        previous = last.get(parent)
+        if (not previous or not key or previous[0] != key
+                or row["modified"] - previous[1] > window * 10**9
+                or (counter is not None and counter != previous[2]+1)):
+            group = dict(id=len(groups)+1, members=[], representative=index)
             groups.append(group)
-            last[parent] = group
+            start = row["modified"]
+        else:
+            _, start, _, group = previous
+            if len(group["members"]) == MAX_POST_IMAGES:
+                # A single run can span posts. Keep the original time window and
+                # distinguish these parts from separate, repeated generations.
+                group = dict(id=len(groups)+1, members=[], representative=index,
+                             run=group.get("run",group["id"]))
+                groups.append(group)
+            group["grouping"] = key[0]
         group["members"].append(index)
-    for g in groups:
-        del g["signature"]
-        del g["start"]
+        last[parent] = (key, start, counter, group)
     return dict(root=str(root), rows=rows, groups=groups, errors=errors, targets={},
-                excluded=[], seconds=seconds, recursive=recursive, next_id=len(groups)+1)
+                excluded=[], seconds=seconds, timestamp_seconds=timestamp_seconds,
+                recursive=recursive, next_id=len(groups)+1)
 
 
 def match(value, digest, kind="Checkpoint"):
@@ -177,6 +217,33 @@ def resolve(db, data, fetch=None, pause=time.sleep):
         return db.execute("INSERT INTO reviews(data) VALUES(?)", (json.dumps(data),)).lastrowid
 
 
+GENERAL = "general"
+
+
+def is_general(plan):
+    """Untyped legacy plans must still identify a valid gallery."""
+    kind = plan.get("destination", "gallery")
+    if kind == GENERAL:
+        if any(k in plan for k in ("modelId", "modelVersionId", "gallery", "checkpoint")):
+            raise ValueError("General post contains conflicting gallery data.")
+        return True
+    ids = (plan.get("modelId"), plan.get("modelVersionId"))
+    if kind != "gallery" or not all(type(i) is int and i > 0 for i in ids):
+        raise ValueError("Invalid gallery destination.")
+    return False
+
+
+def no_resource(data, group):
+    # A seed alone is not attribution. Unknown resource hints need a decision.
+    return all(not (set(data["rows"][i-1]["hints"]) - {"seed", "noise_seed"})
+               for i in group["members"])
+
+
+def general_choice(data, group):
+    return group.get("gallery") == GENERAL or (
+        not group.get("gallery") and no_resource(data, group))
+
+
 def assess(db, data):
     seen, runs = {}, {}
     for g in data["groups"]:
@@ -184,8 +251,9 @@ def assess(db, data):
             row = data["rows"][i-1]
             seen.setdefault(row["sha256"], []).append(i)
             if row["parameters_sha256"]:
-                runs.setdefault(row["parameters_sha256"], set()).add(g["id"])
+                runs.setdefault(row["parameters_sha256"], set()).add(g.get("run",g["id"]))
     for g in data["groups"]:
+        general = general_choice(data, g)
         flags, targets, signatures = [], set(), set()
         for i in g["members"]:
             row = data["rows"][i-1]
@@ -198,9 +266,13 @@ def assess(db, data):
                 flags.append(f"#{i} duplicate")
             sig = row["parameters_sha256"]
             signatures.add(sig)
+            if general:
+                continue
             if not sig:
                 flags.append("unknown grouping")
             hints = row["hints"]
+            if hints.get("invalid_lora"):
+                flags.append("ambiguous resources")
             hashes = hints.get("model_hash", [])
             target = data["targets"].get(hashes[0]) if len(hashes) == 1 else None
             if not target:
@@ -221,11 +293,13 @@ def assess(db, data):
             flags.append("mixed parameters")
         if any(len(runs.get(sig, ())) > 1 for sig in signatures):
             flags.append("parameters repeated in another batch")
-        if len(g["members"]) > 5:
-            flags.append("more than 5 images")
+        if len(g["members"]) > MAX_POST_IMAGES:
+            flags.append(f"More than {MAX_POST_IMAGES} images. Split this batch before approval.")
         destination = next(iter(targets)) if len(targets) == 1 and not any(
             w in flags for w in ("unresolved checkpoint", "conflicting model IDs", "ambiguous resources")) else None
-        if g.get("gallery"):
+        if general:
+            destination = GENERAL
+        elif g.get("gallery"):
             selected=galleries(data,g).get(g["gallery"])
             if not selected:
                 flags.append("Selected LoRA unavailable. Choose a gallery.")
@@ -251,7 +325,7 @@ def edit(data, action, numbers):
             raise ValueError("Remove approval before changing the gallery.")
         if key is None:
             source.pop("gallery",None)
-        elif key in galleries(data,source):
+        elif key == GENERAL or key in galleries(data,source):
             source["gallery"]=key
         else:
             raise ValueError("Choose a verified gallery shared by all images.")
@@ -282,16 +356,25 @@ def edit(data, action, numbers):
             raise ValueError("Split at the first image of the new batch, after the original first image.")
         moving = source["members"][offset:]
         dest = dict(id=data["next_id"], members=[], representative=i)
+        dest["run"] = source.get("run", source["id"])
+        if source.get("gallery"):
+            dest["gallery"] = source["gallery"]
         data["next_id"] += 1
         groups.insert(groups.index(source)+1, dest)
     elif action in ("merge", "move"):
         dest = group(numbers[1])
+        if len(dest["members"]) + len(moving) > MAX_POST_IMAGES:
+            raise ValueError(f"A batch can contain at most {MAX_POST_IMAGES} images.")
+        if general_choice(data, dest) != general_choice(data, source):
+            raise ValueError("Choose matching destinations before merging.")
         if source is dest:
             raise ValueError("Select a different destination batch.")
     elif action in ("exclude", "exclude-batch", "remove-thumbnail"):
         dest = None
     else:
         raise ValueError("Unknown edit.")
+    if dest:
+        dest["grouping"] = "manual"
     (dest["members"] if dest else data["excluded"]).extend(moving)
     for changed in (source, dest):
         if changed and "caption" in changed:
@@ -302,6 +385,10 @@ def edit(data, action, numbers):
         groups.remove(source)
     else:
         source["representative"] = source["members"][0]
+        if action == "split":
+            source["grouping"] = "manual"
+        if len(source["members"]) == 1:
+            source.pop("grouping", None)
 
 
 def load(db, review, action=None, numbers=None, *, shown=None):
@@ -336,7 +423,7 @@ def show(db, review, data):
     for h, t in data["targets"].items():
         print(h, ascii(t["name"]), ascii(t["label"]), t["model"], t["version"])
     for group, target, flags in groups:
-        label = f"{target[0]}/{target[1]}" if target else "unresolved"
+        label = "General image post" if target == GENERAL else f"{target[0]}/{target[1]}" if target else "unresolved"
         print(f"Batch {group['id']} | {label} | " + ("; ".join(flags) or "suggested"))
         if "caption" in group:
             text = group["caption"]

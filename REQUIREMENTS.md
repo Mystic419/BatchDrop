@@ -119,7 +119,7 @@ The new application should generally eliminate the need for mixed upload batches
 
 ## Post
 
-A Civitai post containing one original image batch, its title, description and model attribution.
+A Civitai post containing one image batch, its title, description and chosen destination.
 
 ## Release Group
 
@@ -191,7 +191,9 @@ Avoid relying on undocumented internal website endpoints when supported alternat
 
 This is a mandatory feature.
 
-The application must publish images to the correct model version's gallery rather than merely creating unrelated general image posts.
+Each batch has one destination. Default to the verified generating checkpoint when available and retain verified shared LoRA choices. Without model hints, select General Image Post. Never silently downgrade failed lookups or conflicting IDs. Require an explicit choice of General or resolution before approval.
+
+After the normal parameter check, match both native ComfyUI records within 30 seconds. For images without generation records or resource hints, allow consecutive numbered filenames with matching dimensions, extension and folder within five seconds of the first modification timestamp. Allow disabling or adjusting the fallback to 1–30 seconds for new scans. Label the method for review. Keep unmatched images separate. Allow up to 20 images per post for every grouping method. Continue longer runs as separate review batches, each requiring its own approval. Permit manual merging of compatible general batches and splitting of batches before approval. Keep original bytes, visual captioning, review, duplicate protection, limits, scheduling and recovery common to both destinations. Store the destination at approval. Legacy jobs remain gallery jobs. General posts omit model identifiers and must match every receipt image ID on the public post for automatic confirmation.
 
 The Civitai website currently distinguishes these methods using URLs similar to:
 
@@ -207,7 +209,7 @@ The model ID identifies the parent model.
 
 The model version ID identifies the specific version.
 
-The application must verify that actual published posts appear in the intended model gallery.
+For gallery posts, verify that published images appear in the intended model gallery.
 
 Do not assume that embedding a model reference in an image or post automatically guarantees gallery placement.
 

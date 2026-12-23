@@ -150,6 +150,13 @@ def thumbnail(db, number, shown, batch, member, target=None):
     return data
 
 
+def destination_label(plan):
+    if plan.get("destination") == preparation.GENERAL:
+        return "General image post"
+    kind = "LoRA" if plan.get("gallery") else "Checkpoint"
+    return f"{kind} {plan.get('modelId')} version {plan.get('modelVersionId')}"
+
+
 def approve(db, number, shown, batch, text, cfg):
     # Only the interactive review calls this function. Never trust a stale screen.
     text = captions.clean(text)
@@ -166,13 +173,17 @@ def approve(db, number, shown, batch, text, cfg):
             raise ValueError("Review or schedule changed. Refresh before approving.")
         group, target, flags = next(entry for entry in preparation.assess(db,data) if entry[0]["id"]==batch)
         if not target or flags or group.get("queued"):
-            raise ValueError("Resolve batch warnings and model attribution before approval.")
+            raise ValueError("Resolve batch warnings and destination before approval.")
         position, wave, due = schedule(data["groups"],cfg)[batch]
         job = uuid.uuid4().hex
-        plan = dict(modelId=target[0], modelVersionId=target[1], title=text["title"],
+        plan = dict(destination="gallery", title=text["title"],
                     detail=text["description"], images=rows, publish=True, root=data["root"],
                     cover=group["members"][0])
-        if group.get("gallery"):
+        if target == preparation.GENERAL:
+            plan["destination"] = preparation.GENERAL
+        else:
+            plan.update(modelId=target[0], modelVersionId=target[1])
+        if target != preparation.GENERAL and group.get("gallery"):
             checkpoint=data["targets"][rows[0]["hints"]["model_hash"][0]]
             plan.update(gallery=group["gallery"],checkpoint=[checkpoint["model"],checkpoint["version"]])
         db.execute("INSERT OR IGNORE INTO schedules VALUES(?,?)", (number,json.dumps(cfg)))
@@ -292,9 +303,8 @@ def listing(db):
         print("Wait until",local_time(until))
     for number,batch,wave,due,state,retry,note,job,raw in rows:
         plan=json.loads(raw)
-        kind="LoRA" if plan.get("gallery") else "Checkpoint"
         print(f"Review {number} batch {batch} | group {wave} | {local_time(due)} | {state}",
-              kind,plan["modelId"],"/",plan["modelVersionId"],ascii(plan["title"]),note,local_time(retry) if retry else "")
+              destination_label(plan),ascii(plan["title"]),note,local_time(retry) if retry else "")
 
 
 def retry_at(error, now):
@@ -425,25 +435,31 @@ async def tick(db, allowed, api, fetch, send, clock=time.time):
     except Exception:
         mark(db,job,"held","Source changed or missing. Review again.")
         return 0
+    try:
+        general = preparation.is_general(plan)
+    except ValueError:
+        mark(db,job,"held","Invalid destination. Review again.")
+        return 0
     phase = "version"
     try:
-        version = fetch("model-versions/"+str(plan["modelVersionId"]))
-        expected = (plan["modelId"],plan["modelVersionId"])
-        if plan.get("gallery"):
-            key=plan["gallery"]
-            selected=preparation.verify_resource(version,key)
-            if (not selected or (selected["model"],selected["version"])!=expected or
-                    any(key not in preparation.lora_keys(row) or not preparation.consistent_parent(row,selected)
-                        for row in plan["images"])):
-                mark(db,job,"held","LoRA gallery mismatch. Check destination.")
-                return 0
-            expected=tuple(plan["checkpoint"])
-            version=fetch("model-versions/"+str(expected[1]))
-        for row in plan["images"]:
-            target = preparation.match(version,row["hints"]["model_hash"][0])
-            if not target or (target["model"],target["version"]) != expected:
-                mark(db,job,"held","Model or file hash mismatch.")
-                return 0
+        if not general:
+            version = fetch("model-versions/"+str(plan["modelVersionId"]))
+            expected = (plan["modelId"],plan["modelVersionId"])
+            if plan.get("gallery"):
+                key=plan["gallery"]
+                selected=preparation.verify_resource(version,key)
+                if (not selected or (selected["model"],selected["version"])!=expected or
+                        any(key not in preparation.lora_keys(row) or not preparation.consistent_parent(row,selected)
+                            for row in plan["images"])):
+                    mark(db,job,"held","LoRA gallery mismatch. Check destination.")
+                    return 0
+                expected=tuple(plan["checkpoint"])
+                version=fetch("model-versions/"+str(expected[1]))
+            for row in plan["images"]:
+                target = preparation.match(version,row["hints"]["model_hash"][0])
+                if not target or (target["model"],target["version"]) != expected:
+                    mark(db,job,"held","Model or file hash mismatch.")
+                    return 0
         phase = "limits"
         data = fetch(api.LIMITS)
         slots = api.allowance(data)
@@ -553,9 +569,8 @@ def start(db,api,only=None):
             raise ValueError("This batch is not approved or has already started. Check queue status.")
         number,batch,_,due,_,_,_,_,raw=selected[0]
         plan=json.loads(raw)
-        kind="LoRA" if plan.get("gallery") else "Checkpoint"
         print(f"Only review {number}, batch {batch} at {local_time(due)} local. Past times may run immediately.")
-        print(kind,plan["modelId"],"version",plan["modelVersionId"])
+        print(destination_label(plan))
         print(ascii(plan["title"]),ascii(plan["detail"]))
         for row in plan["images"]:
             print(ascii(row["file"]))

@@ -14,10 +14,10 @@ ACK = PENDING + VERIFIED
 DAY = 86400
 DELAYS = (300, 900, 1800, 3600, 7200, 14400, 21600)
 HELP = {
-    "processing": "Accepted. Waiting for gallery visibility. Checks run while BatchDrop is open.",
-    "check gallery": "Still unconfirmed. Check the gallery manually. Daily checks continue. Do not repost.",
-    "published": "All images verified in the target gallery.",
-    MANUAL: "You confirmed this post. Automatic gallery checks are off."
+    "processing": "Accepted. Waiting for public visibility. Checks run while BatchDrop is open.",
+    "check gallery": "Still unconfirmed. Open the post to check it. Daily checks continue. Do not repost.",
+    "published": "All images verified at the selected destination.",
+    MANUAL: "You confirmed this post. Automatic post checks are off."
 }
 
 
@@ -51,6 +51,14 @@ def set_manual(db, job, post_id, expected_state):
 def probe(rows, fetch):
     """Share each version lookup across all due posts for that gallery."""
     expected = {}
+    if rows and rows[0][2] == "general":
+        # Each post has its own public feed. Check one per monitor cycle.
+        job, raw, _, count = rows[0]
+        receipt = json.loads(raw)
+        if (receipt.get("destination") == "general" and len(receipt.get("imageIds") or []) == count
+                and api.gallery(receipt, fetch)):
+            return {job}
+        return set()
     for job, raw, version, count in rows:
         try:
             r = json.loads(raw)
@@ -86,11 +94,15 @@ class Monitor:
             AND receipt IS NOT NULL""",(number,number)))
 
     def due(self, db, now):
-        rows = db.execute("""SELECT id,receipt,json_extract(plan,'$.modelVersionId'),
+        rows = db.execute("""SELECT id,receipt,
+            CASE WHEN json_extract(plan,'$.destination')='general' THEN 'general'
+                 ELSE json_extract(plan,'$.modelVersionId') END,
                 json_array_length(plan,'$.images') FROM jobs LEFT JOIN gallery_checks ON job=id
                 WHERE state IN ('processing','check gallery') AND receipt IS NOT NULL
                 AND coalesce(due,unixepoch(updated)+120)<=?
                 ORDER BY coalesce(due,unixepoch(updated)+120)""", (now,)).fetchall()
+        if rows and rows[0][2] == "general":
+            return rows[:1]
         return [row for row in rows if row[2] == rows[0][2]]
 
     def worker(self, rows):
@@ -150,10 +162,12 @@ def recheck(db, fetch):
         print("Gallery checks are cooling down. Try again later.")
         return
     groups={}
-    for row in db.execute("""SELECT id,receipt,json_extract(plan,'$.modelVersionId'),
+    for row in db.execute("""SELECT id,receipt,
+            CASE WHEN json_extract(plan,'$.destination')='general' THEN 'general'
+                 ELSE json_extract(plan,'$.modelVersionId') END,
             json_array_length(plan,'$.images') FROM jobs
             WHERE state IN ('processing','check gallery') AND receipt IS NOT NULL"""):
-        groups.setdefault(row[2],[]).append(row)
+        groups.setdefault(row[0] if row[2]=="general" else row[2],[]).append(row)
     print("Pending posts:",sum(map(len,groups.values())),flush=True)
     total=0
     for version,rows in groups.items():
@@ -175,7 +189,8 @@ def recheck(db, fetch):
                     if changed.rowcount:
                         db.execute("DELETE FROM gallery_checks WHERE job=?",(job,))
                         total+=1
-        print(f"Gallery {version} matched {len(matched)} of {len(rows)} posts.",flush=True)
+        label = "General post" if rows[0][2]=="general" else f"Gallery {version}"
+        print(f"{label} matched {len(matched)} of {len(rows)} posts.",flush=True)
     print("Updated to published:",total,"No images uploaded.")
     return total
 

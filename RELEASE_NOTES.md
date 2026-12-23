@@ -1,3 +1,13 @@
+# BatchDrop 1.0.1 for Windows x64
+
+Images without model information can now be reviewed as **General Image Post**. Choose General in the Gallery dropdown to skip explicit gallery attribution. Unresolved or conflicting resources still require a decision. Original metadata travels with the image.
+
+Discovery recognizes matching ComfyUI prompts and workflows within 30 seconds. Without generation records, consecutively numbered images in the same folder with matching dimensions and extension can group within five seconds of the first file. Change the window or turn it off under **Settings > Timestamp grouping**. All grouping methods allow up to 20 images per post. Longer runs continue in separate batches for individual approval. Drag a thumbnail to the first position to make it the cover. Hold it near either edge to scroll through a long batch.
+
+Existing reviews keep their original groups. Before approval, use **Merge next** for adjacent batches without model hints. Select a thumbnail after the cover and click **Split here** to divide a batch. Review the retained caption and cover. General and gallery posts share the same queue, schedules and account limits. Existing approvals keep their original destinations.
+
+Download **BatchDrop-Windows-x64-1.0.1.zip**. Before upgrading, finish active work, quit from the tray and back up the entire %LOCALAPPDATA%\BatchDrop folder and any custom caption instructions. Extract over the existing installation to keep downloaded models and runtime. Check newer Civitai posts and drafts before resuming from any older backup.
+
 # BatchDrop 1.0.0 for Windows x64
 
 BatchDrop turns a folder of generated images into organized Civitai posts. Review each batch, choose its cover and gallery, then publish selected approvals now or on a schedule.

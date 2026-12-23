@@ -114,6 +114,13 @@ class MultiReview(unittest.TestCase):
                 self.assertIn(page,popup.call_args.args[0])
                 if page=="Discovery":
                     self.assertIn("Run missed scan when available",popup.call_args.args[1])
+                    self.assertIn("ComfyUI",popup.call_args.args[1])
+                if page=="Review":
+                    for control in ("Grouped by timestamp","first position","20 images","Merge next","Split here","Undo split","Undo merge"):
+                        self.assertIn(control,popup.call_args.args[1])
+                if page=="Settings":
+                    for detail in ("Timestamp grouping","last modified","1 to 30 seconds","default 5","new scans"):
+                        self.assertIn(detail,popup.call_args.args[1])
             self.assertEqual(popup.call_count,5)
 
     def test_no_allowance(self):

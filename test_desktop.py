@@ -427,6 +427,27 @@ class DesktopTests(unittest.TestCase):
         app.close()
         self.assertEqual(s.states(self.db,one)[1][0],"approved")
 
+    def test_timestamp_preference_and_discovery(self):
+        from PIL import Image
+        import discovery,os
+        app=self.launch()
+        app.go("Settings")
+        self.tk.update()
+        self.assertTrue(app.timestamp_box.winfo_ismapped())
+        self.assertEqual(app.timestamp_box.current(),5)
+        for i in range(2):
+            path=self.root/f"render{i}.png"
+            Image.new("RGB",(5,5),(i,0,0)).save(path)
+            os.utime(path,(1700000000+i*2,)*2)
+        for seconds,count in [(0,2),(1,2),(2,1)]:
+            app.timestamp_box.current(seconds)
+            app.timestamp_box.event_generate("<<ComboboxSelected>>")
+            self.tk.update()
+            self.assertEqual(p.timestamp_window(self.db),seconds)
+            scan=discovery.scan(self.db,discovery.settings(self.db,str(self.root)),b.inspect_image)
+            self.assertEqual(len(scan["groups"]),count)
+        app.close()
+
     def test_defaults_apply_only_to_unscheduled_reviews(self):
         one,two=self.setup_review(1),self.setup_review(2)
         original=s.settings(self.db,one)
